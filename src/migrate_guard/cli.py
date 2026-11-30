@@ -15,10 +15,13 @@ from typing import NoReturn
 import click
 
 from . import __version__, allows
-from .config import MigrateGuardError, load_config
+from .config import FAIL_ON_VALUES, MigrateGuardError, load_config
 from .discovery import discover, read_source
 from .engine import check_file, sort_findings
 from .extractors import django, laravel, sql
+from .reporters import FORMATS, Report
+from .reporters import github as github_reporter
+from .reporters import json as json_reporter
 from .reporters import text as text_reporter
 from .rules import catalog, find
 
@@ -51,17 +54,33 @@ def cli() -> None:
     default=None,
     help="Major PostgreSQL version driving MG001 and MG003  [default: 16]",
 )
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(FORMATS),
+    default="text",
+    show_default=True,
+    help="Report format: text for people, json for tools, github for PR annotations.",
+)
+@click.option(
+    "--fail-on",
+    type=click.Choice(FAIL_ON_VALUES),
+    default=None,
+    help="Lowest severity that fails the run; overrides the config  [default: error]",
+)
 @click.option("--no-color", is_flag=True, help="Force plain output (same as NO_COLOR).")
 def check(
     paths: tuple[str, ...],
     config_path: str | None,
     dialect: str | None,
     postgres_version: int | None,
+    output_format: str,
+    fail_on: str | None,
     no_color: bool,
 ) -> None:
     """Lint migration files in PATHS (or the configured paths) and report findings."""
     try:
-        config = load_config(config_path, dialect, postgres_version)
+        config = load_config(config_path, dialect, postgres_version, fail_on)
         files = discover(list(paths) or list(config.paths))
 
         findings = []
@@ -76,15 +95,13 @@ def check(
                 allows.apply(check_file(result, config), migration.path, inline, config, warnings)
             )
 
-        findings = sort_findings(findings)
-        report = text_reporter.render(
-            findings,
+        report = Report(
+            findings=tuple(sort_findings(findings)),
             files_checked=len(files),
             statements_checked=statements,
             config=config,
-            color=_use_color(no_color),
         )
-        gating = text_reporter.summarize(findings, config.fail_on)["gating"]
+        output = _render(report, output_format, _use_color(no_color))
     except MigrateGuardError as exc:
         _abort(exc.message, exc.remedy)
     except Exception as exc:  # noqa: BLE001 - the CLI boundary never leaks a traceback
@@ -94,8 +111,8 @@ def check(
 
     for warning in warnings:
         click.echo(f"warning: {warning}", err=True)
-    click.echo(report, nl=False)
-    sys.exit(1 if gating else 0)
+    click.echo(output, nl=False)
+    sys.exit(1 if report.failed else 0)
 
 
 @cli.command(name="rules")
@@ -117,6 +134,20 @@ def explain(code: str) -> None:
     click.echo(entry.summary)
     click.echo("")
     click.echo(entry.explanation.strip())
+
+
+def _render(report: Report, output_format: str, color: bool) -> str:
+    if output_format == "json":
+        return json_reporter.render(report)
+    if output_format == "github":
+        return github_reporter.render(report)
+    return text_reporter.render(
+        report.findings,
+        files_checked=report.files_checked,
+        statements_checked=report.statements_checked,
+        config=report.config,
+        color=color,
+    )
 
 
 def _use_color(no_color: bool) -> bool:
