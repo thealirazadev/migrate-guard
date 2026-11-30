@@ -82,8 +82,9 @@ Runtime dependencies: sqlglot and click. Everything else is standard library.
 - **`rules/`** - One module per rule plus `base.py` (the `Rule` protocol and registry); each
   module owns its detection logic, message, safe-alternative text, and the `explain` long form.
 - **`reporters/`** - `text.py`, `json.py`, `github.py`; pure result-to-stdout functions, per `docs/design.md`.
-- **`action.yml`** (repo root) - Composite GitHub Action: setup-python, `pip install
-  migrate-guard==<version>`, run `check` with `--format github` and a PR-aware diff base.
+- **`action.yml`** (repo root) - Composite GitHub Action: setup-python, install the action's
+  own source (or `migrate-guard==<version>`) into a virtualenv, then `scripts/action-run.sh`
+  runs `check` with `--format github` and a PR-aware diff base.
 
 ## Data model
 
