@@ -1,4 +1,4 @@
-"""Django RunSQL is checked at its real file lines."""
+"""Django RunSQL is checked at its real file lines, and AddField follows Django's defaults."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from migrate_guard.cli import cli
+from migrate_guard.config import Config
+from migrate_guard.engine import check_file
 from migrate_guard.extractors import django
 from migrate_guard.ir import OpKind
 
@@ -76,3 +78,44 @@ def test_inline_allow_above_runsql_applies(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert "  8  MG004" in result.output
     assert "matches no finding" not in result.output
+
+
+def add_field(field: str) -> list[str]:
+    text = migration(
+        f'        migrations.AddField(model_name="order", name="status", field={field}),\n'
+    )
+    result = django.extract("shop/migrations/0006.py", text, "postgres")
+    findings = check_file(result, Config(dialect="postgres", postgres_version=16))
+    return [finding.code for finding in findings]
+
+
+def test_add_field_is_not_null_unless_null_true() -> None:
+    assert add_field("models.CharField(max_length=10)") == ["MG003"]
+    assert add_field("models.CharField(max_length=10, null=False)") == ["MG003"]
+    assert add_field("models.CharField(max_length=10, null=True)") == []
+
+
+def test_python_defaults_are_constants_in_the_database() -> None:
+    assert add_field('models.CharField(max_length=10, default="new")') == []
+    assert add_field('models.DecimalField(default=Decimal("0"))') == []
+    assert add_field("models.DateTimeField(default=timezone.now)") == []
+
+
+def test_db_default_from_a_database_function_is_volatile() -> None:
+    assert add_field("models.DateTimeField(db_default=Now())") == ["MG001"]
+    assert add_field('models.CharField(max_length=10, db_default=Value("new"))') == []
+
+
+def test_fields_without_a_plain_column_are_not_mg003() -> None:
+    assert add_field('models.ManyToManyField("tags.Tag")') == []
+    generated = 'models.GeneratedField(expression=F("a"), output_field=models.IntegerField())'
+    assert add_field(generated) == []
+
+
+def test_add_field_with_an_unreadable_field_is_not_guessed() -> None:
+    ops = django.extract(
+        "shop/migrations/0007.py",
+        migration('        migrations.AddField("order", "status", STATUS_FIELD),\n'),
+        "postgres",
+    ).operations
+    assert [(op.kind, op.details["not_null"]) for op in ops] == [(OpKind.add_column, False)]
