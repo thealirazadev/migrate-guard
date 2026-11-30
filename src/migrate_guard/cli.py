@@ -21,6 +21,7 @@ from .engine import check_file, sort_findings
 from .extractors import django, laravel, sql
 from .reporters import text as text_reporter
 from .rules import catalog, find
+from .vcs import changed_since
 
 EXTRACTORS = {"sql": sql.extract, "laravel": laravel.extract, "django": django.extract}
 
@@ -33,6 +34,13 @@ def cli() -> None:
 
 @cli.command()
 @click.argument("paths", nargs=-1)
+@click.option(
+    "--diff-base",
+    "diff_base",
+    metavar="REF",
+    default=None,
+    help="Check only files changed since merge-base(REF, HEAD), for example origin/main.",
+)
 @click.option(
     "--config",
     "config_path",
@@ -54,6 +62,7 @@ def cli() -> None:
 @click.option("--no-color", is_flag=True, help="Force plain output (same as NO_COLOR).")
 def check(
     paths: tuple[str, ...],
+    diff_base: str | None,
     config_path: str | None,
     dialect: str | None,
     postgres_version: int | None,
@@ -63,6 +72,8 @@ def check(
     try:
         config = load_config(config_path, dialect, postgres_version)
         files = discover(list(paths) or list(config.paths))
+        if diff_base is not None:
+            files = changed_since(diff_base, files)
 
         findings = []
         warnings: list[str] = []
