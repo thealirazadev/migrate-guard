@@ -58,12 +58,17 @@ CONSTANT_NODES = (
 )
 
 
-def extract(path: str, text: str, dialect: str) -> ExtractionResult:
-    """Map one SQL file to operations plus MG000 diagnostics."""
+def extract(path: str, text: str, dialect: str, first_line: int = 1) -> ExtractionResult:
+    """Map one SQL file to operations plus MG000 diagnostics.
+
+    `first_line` is the file line `text` starts on. It is 1 for a .sql file and the
+    line of the string literal when the SQL is embedded in a Laravel or Django
+    migration, so findings and inline allows line up with the file the user edits.
+    """
     try:
-        statements = _split(text, dialect)
+        statements = _split(text, dialect, first_line)
     except (SqlglotError, RecursionError):
-        span = SourceSpan(file=path, line=1)
+        span = SourceSpan(file=path, line=first_line)
         return ExtractionResult(
             diagnostics=(
                 mg000.diagnostic(
@@ -115,7 +120,7 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
     )
 
 
-def _split(text: str, dialect: str) -> list[tuple[str, int]]:
+def _split(text: str, dialect: str, first_line: int = 1) -> list[tuple[str, int]]:
     """Split on semicolon tokens, keeping each statement's first line number."""
     groups: list[list[Token]] = []
     current: list[Token] = []
@@ -128,7 +133,8 @@ def _split(text: str, dialect: str) -> list[tuple[str, int]]:
         current.append(token)
     if current:
         groups.append(current)
-    return [(text[group[0].start : group[-1].end + 1], group[0].line) for group in groups]
+    offset = first_line - 1
+    return [(text[group[0].start : group[-1].end + 1], group[0].line + offset) for group in groups]
 
 
 def _operations(expression: exp.Expression, span: SourceSpan, raw: str) -> list[Operation]:
