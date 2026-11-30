@@ -46,7 +46,8 @@ def test_db_statement_literal_is_checked_at_its_own_line() -> None:
     )
     result = laravel.extract("m.php", text, "postgres")
     assert result.diagnostics == ()
-    (op,) = result.operations
+    added, op = result.operations
+    assert (added.kind, added.column, added.span.line) == (OpKind.add_column, "nickname", 8)
     assert (op.kind, op.table, op.span.line) == (OpKind.create_index, "users", 10)
 
 

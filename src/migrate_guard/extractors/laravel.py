@@ -37,6 +37,45 @@ DB_STATEMENT = re.compile(r"DB::(statement|unprepared)\s*\(", re.IGNORECASE)
 DROP_COLUMN = re.compile(r"->\s*dropColumn\s*\(", re.IGNORECASE)
 RENAME_COLUMN = re.compile(r"->\s*renameColumn\s*\(", re.IGNORECASE)
 CREATE_INDEX = re.compile(r"->\s*(index|unique)\s*\(", re.IGNORECASE)
+# A Blueprint statement: `$table->method(...)` right after `{` or `;`, then its chain.
+BLUEPRINT_STATEMENT = re.compile(r"(?<=[{;])(\s*)\$\w+\s*(?=->)")
+CHAINED_CALL = re.compile(r"\s*->\s*(\w+)\s*\(")
+PAREN = re.compile(r"[()]")
+# An SQL expression rather than a PHP value: Laravel sends it verbatim as the DEFAULT.
+SQL_EXPRESSION = re.compile(r"\bDB\s*::\s*raw\b|\bExpression\b", re.IGNORECASE)
+
+# Blueprint methods that add one column named by their first argument. Laravel makes
+# every column NOT NULL unless `->nullable()` is chained.
+# Matched lowercased, as PHP method names are case-insensitive.
+# fmt: off
+COLUMN_TYPES = frozenset((
+    "biginteger", "binary", "boolean", "char", "date", "datetime", "datetimetz", "decimal",
+    "double", "enum", "float", "foreignid", "foreignidfor", "foreignulid", "foreignuuid",
+    "geography", "geometry", "integer", "ipaddress", "json", "jsonb", "longtext",
+    "macaddress", "mediuminteger", "mediumtext", "set", "smallinteger", "string", "text",
+    "time", "timetz", "timestamp", "timestamptz", "tinyinteger", "tinytext", "ulid",
+    "unsignedbiginteger", "unsigneddecimal", "unsignedinteger", "unsignedmediuminteger",
+    "unsignedsmallinteger", "unsignedtinyinteger", "uuid", "vector", "year",
+))
+# Auto-increment columns: the sequence default is evaluated per row, so adding one to an
+# existing table rewrites it, exactly like ADD COLUMN ... DEFAULT nextval(...).
+INCREMENT_TYPES = frozenset((
+    "id", "bigincrements", "increments", "mediumincrements", "smallincrements",
+    "tinyincrements",
+))
+# fmt: on
+# Helpers that add fixed, always nullable columns.
+NULLABLE_HELPERS = {
+    "timestamps": ("created_at", "updated_at"),
+    "timestampstz": ("created_at", "updated_at"),
+    "nullabletimestamps": ("created_at", "updated_at"),
+    "softdeletes": ("deleted_at",),
+    "softdeletestz": ("deleted_at",),
+    "remembertoken": ("remember_token",),
+}
+# `morphs('taggable')` adds taggable_type and taggable_id plus an index on the pair.
+MORPHS = frozenset(("morphs", "uuidmorphs", "ulidmorphs", "numericmorphs"))
+NULLABLE_MORPHS = frozenset(("nullablemorphs", "nullableuuidmorphs", "nullableulidmorphs"))
 
 UP_METHOD = re.compile(r"function\s+up\s*\(")
 BRACE = re.compile(r"[{}]")
@@ -226,7 +265,9 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
         closure_end = _find_matching_brace(masked, closure_start)
         if closure_end == -1:
             continue
-        found.extend(_closure_operations(source, closure_start, closure_end, table, span_at))
+        found.extend(
+            _closure_operations(source, closure_start, closure_end, table, span_at, dialect)
+        )
 
     for match in DB_STATEMENT.finditer(masked):
         literal = source.arguments(match.end(), limit=1)[0]
@@ -257,7 +298,7 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
 
 
 def _closure_operations(
-    source: _Source, start: int, end: int, table: str | None, span_at: SpanAt
+    source: _Source, start: int, end: int, table: str | None, span_at: SpanAt, dialect: str
 ) -> list[tuple[int, Operation]]:
     """Column operations inside one `Schema::table` closure, all on `table`."""
     closure = source.masked[start : end + 1]
@@ -295,7 +336,143 @@ def _closure_operations(
             unique=match.group(1).lower() == "unique",
             concurrent=False,
         )
+
+    for match in BLUEPRINT_STATEMENT.finditer(closure):
+        offset = start + match.end(1)
+        calls = _call_chain(source, start + match.end(), end)
+        for kind, column, details in _blueprint_command(source, calls, dialect):
+            operation(offset, kind, column, **details)
     return found
+
+
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """One `->name(...)` link of a Blueprint chain; `arguments` starts just after `(`."""
+
+    name: str
+    arguments: int
+    closing: int
+
+
+def _call_chain(source: _Source, offset: int, limit: int) -> list[_Call]:
+    """The `->name(...)` calls chained from `offset`, stopping at anything else."""
+    calls: list[_Call] = []
+    while offset < limit:
+        match = CHAINED_CALL.match(source.masked, offset, limit)
+        if match is None:
+            break
+        closing = _find_matching_paren(source.masked, match.end() - 1, limit)
+        if closing == -1:
+            break
+        calls.append(_Call(name=match.group(1).lower(), arguments=match.end(), closing=closing))
+        offset = closing + 1
+    return calls
+
+
+BlueprintOp = tuple[OpKind, str | None, dict[str, object]]
+
+
+def _blueprint_command(source: _Source, calls: list[_Call], dialect: str) -> list[BlueprintOp]:
+    """Column adds, `->change()` and foreign keys expressed by one Blueprint chain.
+
+    dropColumn, renameColumn and index calls are matched on their own above, so a chain
+    that starts with anything this does not know adds nothing here.
+    """
+    if not calls:
+        return []
+    head, modifiers = calls[0], {call.name: call for call in calls[1:]}
+    (column,) = _names(source.arguments(head.arguments, limit=1), 1)
+
+    if head.name == "foreign":
+        columns = source.string_list(head.arguments) or [None]
+        return [(OpKind.add_foreign_key, columns[0], {"not_valid": False})]
+
+    if head.name in NULLABLE_HELPERS:
+        if head.name.startswith("softdeletes") and column:
+            names: tuple[str, ...] = (column,)
+        else:
+            names = NULLABLE_HELPERS[head.name]
+        return [(OpKind.add_column, name, _column_details(head.name, False)) for name in names]
+
+    if head.name in MORPHS or head.name in NULLABLE_MORPHS:
+        details = _column_details(head.name, head.name in MORPHS)
+        ops: list[BlueprintOp] = [
+            (OpKind.add_column, f"{column}_{suffix}" if column else None, dict(details))
+            for suffix in ("type", "id")
+        ]
+        ops.append((OpKind.create_index, None, {"unique": False, "concurrent": False}))
+        return ops
+
+    increments = head.name in INCREMENT_TYPES or "autoincrement" in modifiers
+    if head.name not in COLUMN_TYPES and not increments:
+        return []
+    if head.name == "id" and column is None:
+        column = "id"
+
+    if "change" in modifiers:
+        return [_column_change(source, head, modifiers, column, dialect)]
+
+    details = _column_details(head.name, _not_null(source, modifiers.get("nullable")))
+    default = modifiers.get("default")
+    if increments:
+        details.update(has_default=True, default_volatile=True)
+    elif "usecurrent" in modifiers:
+        # CURRENT_TIMESTAMP: the SQL extractor treats any function default as volatile,
+        # and the two must agree so the same change gets the same codes in every format.
+        details.update(has_default=True, default_volatile=True)
+    elif default is not None:
+        expression = source.masked[default.arguments : default.closing]
+        volatile = SQL_EXPRESSION.search(expression) is not None
+        details.update(has_default=True, default_volatile=volatile)
+
+    ops = [(OpKind.add_column, column, details)]
+    if "constrained" in modifiers or "references" in modifiers:
+        ops.append((OpKind.add_foreign_key, column, {"not_valid": False}))
+    return ops
+
+
+def _column_change(
+    source: _Source, head: _Call, modifiers: dict[str, _Call], column: str | None, dialect: str
+) -> BlueprintOp:
+    """`->change()`, mapped the way the SQL extractor maps what Laravel compiles it to.
+
+    On MySQL it is a MODIFY, so a table copy (or an enum redefinition); on Postgres a bare
+    `->nullable(false)->change()` is a SET NOT NULL and anything else a type change. The
+    old definition is not in this file, so no widening can be proven safe.
+    """
+    if dialect == "mysql" and head.name == "enum":
+        return (OpKind.redefine_enum, column, {})
+    nullable = modifiers.get("nullable")
+    if dialect == "postgres" and nullable is not None and _not_null(source, nullable):
+        return (OpKind.set_not_null, column, {})
+    return (OpKind.alter_column_type, column, {"new_type": head.name, "old_type": None})
+
+
+def _column_details(column_type: str, not_null: bool) -> dict[str, object]:
+    return {
+        "type": column_type,
+        "not_null": not_null,
+        "has_default": False,
+        "default_volatile": False,
+    }
+
+
+def _not_null(source: _Source, nullable: _Call | None) -> bool:
+    """Laravel columns are NOT NULL unless `->nullable()` (or `nullable(true)`) is chained."""
+    if nullable is None:
+        return True
+    argument = source.masked[nullable.arguments : nullable.closing].strip().lower()
+    return argument == "false"
+
+
+def _find_matching_paren(masked: str, start: int, limit: int) -> int:
+    """The offset of the `)` closing the `(` at `start`; strings are already masked out."""
+    depth = 0
+    for match in PAREN.finditer(masked, start, limit):
+        depth += 1 if match.group(0) == "(" else -1
+        if depth == 0:
+            return match.start()
+    return -1
 
 
 def _names(arguments: list[_Literal | None], count: int) -> list[str | None]:
