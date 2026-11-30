@@ -162,9 +162,9 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                 )
             )
         elif op_class == "RunSQL":
-            # Extract the SQL literal and route through SQL extractor
-            sql_literal = _extract_runsql_literal(op_node)
-            if sql_literal is None:
+            # Route each SQL literal through the SQL extractor, numbered from its own line.
+            literals = _runsql_literals(op_node)
+            if literals is None:
                 diagnostics.append(
                     mg000.diagnostic(
                         span,
@@ -174,9 +174,10 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                     )
                 )
             else:
-                result = extract_sql(path, sql_literal, dialect)
-                operations.extend(result.operations)
-                diagnostics.extend(result.diagnostics)
+                for sql_literal, first_line in literals:
+                    result = extract_sql(path, sql_literal, dialect, first_line=first_line)
+                    operations.extend(result.operations)
+                    diagnostics.extend(result.diagnostics)
         # RunPython is ignored by design
         if op_class != "RunSQL":
             table, column = _names(op_class, op_node, app_label)
@@ -297,14 +298,25 @@ def _is_volatile_default(node: ast.expr) -> bool:
     return isinstance(node, (ast.Call, ast.Subscript))
 
 
-def _extract_runsql_literal(op_node: ast.Call) -> str | None:
-    """Extract SQL literal from a RunSQL operation."""
-    # RunSQL(sql, ...) - first positional argument is the SQL
-    if op_node.args:
-        first_arg = op_node.args[0]
-        if isinstance(first_arg, ast.Constant) and isinstance(first_arg.value, str):
-            return first_arg.value
-    return None
+def _runsql_literals(op_node: ast.Call) -> list[tuple[str, int]] | None:
+    """The SQL of a RunSQL as (text, first file line) pairs, or None if any part is dynamic.
+
+    `sql` may be positional or a keyword, a string, or a list or tuple of strings. A
+    statement with parameters (an `(sql, params)` pair) or any non-literal is not analyzable.
+    """
+    sql_node: ast.expr | None = op_node.args[0] if op_node.args else None
+    for keyword in op_node.keywords:
+        if keyword.arg == "sql":
+            sql_node = keyword.value
+    if sql_node is None:
+        return None
+    parts = sql_node.elts if isinstance(sql_node, (ast.List, ast.Tuple)) else [sql_node]
+    literals: list[tuple[str, int]] = []
+    for part in parts:
+        if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+            return None
+        literals.append((part.value, part.lineno))
+    return literals or None
 
 
 def _get_atomic_setting(migration_class: ast.ClassDef, text: str) -> bool | None:
