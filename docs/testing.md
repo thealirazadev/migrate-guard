@@ -3,8 +3,9 @@
 ## Strategy
 
 - **pytest** is the framework. Tests make zero network calls and never execute scanned
-  content. Diff-base tests, once that mode exists, will be the only ones to spawn a
-  subprocess (`git`, inside a scratch repo built in `tmp_path`).
+  content. Diff-base tests (`tests/test_diff_base.py`) are the only ones to spawn a
+  subprocess (`git`, inside a scratch repo built in `tmp_path`, with global git config
+  ignored).
 - **Fixture corpus over inline strings.** `tests/fixtures/{sql,laravel,django}/` holds real
   migration files split into `unsafe/` and `safe/` per dialect. Every rule's unsafe and safe
   forms exist as fixtures; a rule change without a fixture change is suspect. Inline strings
@@ -28,8 +29,9 @@
 ### What gets unit vs integration vs e2e coverage
 
 - Unit: rules, config, allow grammar, IR mapping - fast, exhaustive, matrix-driven.
-- Integration: extractor + engine + reporter over fixture files via `CliRunner`; once diff-base
-  mode exists, that flow runs against a real scratch git repo.
+- Integration: extractor + engine + reporter over fixture files via `CliRunner`; diff-base
+  mode runs against a real scratch git repo (branch point, merges from the target branch,
+  renames, untracked files, shallow clones, unknown refs, and git missing from PATH).
 - End to end (planned with the GitHub Action): a self-test workflow that runs the packaged CLI
   against the repo's own fixtures and asserts the failing job fails with annotations. It does
   not exist yet; today the CLI-level tests through `CliRunner` are the outermost layer.
