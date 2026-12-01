@@ -365,3 +365,11 @@ def test_mysql_add_unique_key_is_a_unique_constraint() -> None:
 
     assert op.kind is OpKind.add_unique_constraint
     assert op.details == {"using_index": False}
+
+
+def test_first_line_offsets_statement_and_diagnostic_lines() -> None:
+    text = "SELECT 1;\n\nCREATE INDEX idx ON users (email);\nNOT VALID SQL AT ALL;\n"
+    result = sql.extract("app/migrations/0002.py", text, "postgres", first_line=20)
+
+    assert [op.span.line for op in result.operations] == [22]
+    assert [finding.span.line for finding in result.diagnostics] == [23]

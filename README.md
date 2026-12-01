@@ -34,14 +34,14 @@ with the false-positive discipline to be trusted.
   `-- migrate-guard: allow MG004 reason="audit_legacy retired, OPS-1123"`. An allowed finding
   is still reported with its reason but never gates; a malformed allow exits 2, and an allow
   that matches nothing prints a warning.
-- Human-readable text output; exit codes 0/1/2 gate CI.
+- Three output formats: human-readable `text`, a stable `json` document for tooling, and
+  `github` workflow-command annotations that show inline on pull requests. `--fail-on warning`
+  makes warnings gate too. Exit codes 0/1/2 gate CI.
 
 ## Planned
 
 - Diff-base adoption mode: lint only migration files changed since a git ref, so repos with
   years of history start clean.
-- JSON and GitHub annotation output, and `--fail-on` as a flag (today `fail_on` is set in the
-  config file).
 - A composite GitHub Action wrapping the CLI, with PR-aware diff-base defaults.
 
 ## Quick start
@@ -51,10 +51,11 @@ uv sync
 uv run migrate-guard check db/migrations --dialect postgres --postgres-version 16
 uv run migrate-guard rules          # list every rule code
 uv run migrate-guard explain MG002  # full explanation of one rule
+uv run migrate-guard check db/migrations --format github --fail-on warning  # PR annotations
 ```
 
 `check` reads `./.migrateguard.toml` when present (or the file given with `--config`); the
-`--dialect` and `--postgres-version` flags override it. Exit code 0 means clean, 1 means a
+`--dialect`, `--postgres-version` and `--fail-on` flags override it. Exit code 0 means clean, 1 means a
 gating finding, 2 means the run failed, for example a bad config or a malformed allow.
 
 ## Stack
@@ -78,7 +79,7 @@ gating finding, 2 means the run failed, for example a bad config or a malformed 
 
 Work in progress. Implemented today: the `check`, `rules` and `explain` commands, all nine rules
 plus MG000 diagnostics, the SQL, Laravel and Django extractors, strict `.migrateguard.toml`
-validation, the `ignore` list, config and inline allows, `--dialect` and `--postgres-version`,
-and the text reporter with 0/1/2 exit codes. Not built yet: diff-base mode, JSON and GitHub
-output, `--fail-on` as a flag, and the GitHub Action. Those parts of `docs/` describe planned
+validation, the `ignore` list, config and inline allows, `--dialect`, `--postgres-version` and
+`--fail-on`, and the text, JSON and GitHub reporters with 0/1/2 exit codes. Not built yet:
+diff-base mode and the GitHub Action. Those parts of `docs/` describe planned
 behavior.
