@@ -417,9 +417,11 @@ def _blueprint_command(source: _Source, calls: list[_Call], dialect: str) -> lis
     if increments:
         details.update(has_default=True, default_volatile=True)
     elif "usecurrent" in modifiers:
-        # CURRENT_TIMESTAMP: the SQL extractor treats any function default as volatile,
-        # and the two must agree so the same change gets the same codes in every format.
-        details.update(has_default=True, default_volatile=True)
+        # CURRENT_TIMESTAMP is STABLE, not volatile, so on Postgres 11+ the default is
+        # stored once instead of rewriting the table. The SQL extractor reads the same
+        # DEFAULT CURRENT_TIMESTAMP that way, and the two must agree so the same change
+        # gets the same codes in every format.
+        details.update(has_default=True, default_volatile=False)
     elif default is not None:
         expression = source.masked[default.arguments : default.closing]
         volatile = SQL_EXPRESSION.search(expression) is not None

@@ -97,7 +97,7 @@ def test_column_add_carries_table_column_line_and_nullability() -> None:
         (
             "$table->timestamp('seen_at')->useCurrent();",
             "ALTER TABLE users ADD COLUMN seen_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP;",
-            ["MG001"],
+            [],
         ),
         (
             "$table->string('email', 320)->change();",
