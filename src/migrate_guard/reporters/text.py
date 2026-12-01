@@ -11,6 +11,9 @@ from collections.abc import Sequence
 
 from ..config import Config
 from ..ir import Finding
+from . import Report, summarize, summary_lines
+
+__all__ = ["render", "summarize"]
 
 WIDTH = 80
 RESET = "\033[0m"
@@ -42,41 +45,18 @@ def render(
                 current_file = finding.span.file
                 lines.append(current_file)
             lines.extend(_finding_lines(finding, color))
-        if findings:
-            lines.append("")
-        else:
-            lines.append("no problems found")
-        lines.append(
-            f"checked {_plural(files_checked, 'file')}, "
-            f"{_plural(statements_checked, 'statement')}"
-        )
+        lines.append("" if findings else "no problems found")
 
-    counts = summarize(findings, config.fail_on)
-    if counts["total"]:
-        lines.append(
-            f"{_plural(counts['total'], 'finding')}: "
-            f"{_plural(counts['error'], 'error')} ({counts['gating']} gating), "
-            f"{_plural(counts['warning'], 'warning')}, "
-            f"{counts['allowed']} allowed"
-        )
-    verdict = "FAIL" if counts["gating"] else "PASS"
-    painted = _paint(verdict, RED if counts["gating"] else GREEN, color)
-    lines.append(f"verdict: {painted} (fail_on = {config.fail_on})")
+    report = Report(
+        findings=tuple(findings),
+        files_checked=files_checked,
+        statements_checked=statements_checked,
+        config=config,
+    )
+    verdict = _paint("FAIL", RED, color) if report.failed else _paint("PASS", GREEN, color)
+    lines.extend(summary_lines(report, verdict))
 
     return "\n".join(lines) + "\n"
-
-
-def summarize(findings: Sequence[Finding], fail_on: str) -> dict[str, int]:
-    """Counts for the summary block. Allowed findings never gate and never count as severity."""
-    active = [finding for finding in findings if not finding.allowed]
-    gating_severities = ("error", "warning") if fail_on == "warning" else ("error",)
-    return {
-        "total": len(findings),
-        "error": sum(1 for finding in active if finding.severity == "error"),
-        "warning": sum(1 for finding in active if finding.severity == "warning"),
-        "allowed": sum(1 for finding in findings if finding.allowed),
-        "gating": sum(1 for finding in active if finding.severity in gating_severities),
-    }
 
 
 def _finding_lines(finding: Finding, color: bool) -> list[str]:
@@ -116,7 +96,3 @@ def _visible_length(line: int, severity: str) -> int:
 
 def _paint(text: str, code: str, color: bool) -> str:
     return f"{code}{text}{RESET}" if color else text
-
-
-def _plural(count: int, noun: str) -> str:
-    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"

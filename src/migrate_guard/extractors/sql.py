@@ -40,6 +40,17 @@ UNIQUE_USING_INDEX = re.compile(
     re.IGNORECASE,
 )
 ALTER_TABLE_TAIL = re.compile(r"^TABLE\s", re.IGNORECASE)
+# sqlglot rejects a DROP that names more than one object, so `DROP TABLE a, b` would
+# otherwise surface only as an MG000 warning and a two-table drop would pass the gate.
+# The statement is matched whole (whitespace collapsed first), so anything beyond a
+# plain list of identifiers still falls through to MG000 rather than being guessed at.
+MULTI_DROP = re.compile(
+    rf"^DROP\s+(?P<kind>TABLE|TYPE)\s+(?:IF\s+EXISTS\s+)?"
+    rf"(?P<names>{IDENTIFIER}(?:\s*,\s*{IDENTIFIER})+)"
+    r"(?:\s+(?:CASCADE|RESTRICT))?$",
+    re.IGNORECASE,
+)
+DROP_KINDS = {"TABLE": OpKind.drop_table, "TYPE": OpKind.drop_type}
 
 # A default is metadata-only on Postgres 11+ only when it is a constant
 # expression. Anything built from a function or a subquery is treated as
@@ -91,6 +102,10 @@ def extract(path: str, text: str, dialect: str, first_line: int = 1) -> Extracti
             )
             mapped = _operations(expression, span, raw)
         except (SqlglotError, RecursionError):
+            multi_drop = _multi_drop(statement, span, raw)
+            if multi_drop:
+                operations.extend(multi_drop)
+                continue
             # A parser failure is a problem with the scanned file, so it stays a
             # finding: one bad statement must not abort the whole run.
             diagnostics.append(
@@ -177,11 +192,24 @@ def _create(expression: exp.Create, span: SourceSpan, raw: str) -> list[Operatio
 
 def _drop(expression: exp.Drop, span: SourceSpan, raw: str) -> list[Operation]:
     kind = str(expression.args.get("kind") or "").upper()
-    if kind == "TABLE":
-        return [Operation(kind=OpKind.drop_table, span=span, raw=raw, table=_table(expression))]
-    if kind == "TYPE":
-        return [Operation(kind=OpKind.drop_type, span=span, raw=raw, table=_table(expression))]
+    if kind in DROP_KINDS:
+        # One operation per dropped object, so each table gets its own MG004 and the
+        # new-table exemption applies table by table.
+        names = [table.name or None for table in expression.find_all(exp.Table)] or [None]
+        return [Operation(kind=DROP_KINDS[kind], span=span, raw=raw, table=name) for name in names]
     return [_other(span, raw, f"DROP {kind}" if kind else "DROP", None)]
+
+
+def _multi_drop(statement: str, span: SourceSpan, raw: str) -> list[Operation]:
+    """`DROP TABLE a, b` and `DROP TYPE a, b`, which sqlglot cannot parse, one op per name."""
+    match = MULTI_DROP.match(" ".join(statement.split()))
+    if match is None:
+        return []
+    kind = DROP_KINDS[match["kind"].upper()]
+    return [
+        Operation(kind=kind, span=span, raw=raw, table=_identifier(name.strip()))
+        for name in match["names"].split(",")
+    ]
 
 
 def _dml(expression: exp.Expression, span: SourceSpan, raw: str) -> list[Operation]:
@@ -265,7 +293,7 @@ def _action(
     not_valid: bool,
 ) -> list[Operation]:
     if isinstance(action, exp.ColumnDef):
-        return [_add_column(action, span, raw, table)]
+        return _add_column(action, span, raw, table)
     if isinstance(action, exp.AlterColumn):
         return [_alter_column(action, span, raw, table)]
     if isinstance(action, exp.ModifyColumn):
@@ -309,21 +337,46 @@ def _action(
     return [_other(span, raw, "ALTER TABLE", table)]
 
 
-def _add_column(action: exp.ColumnDef, span: SourceSpan, raw: str, table: str | None) -> Operation:
+def _add_column(
+    action: exp.ColumnDef, span: SourceSpan, raw: str, table: str | None
+) -> list[Operation]:
+    """ADD COLUMN, plus a foreign key when the new column carries an inline REFERENCES.
+
+    `ADD COLUMN user_id int REFERENCES users (id)` adds a foreign key in the same
+    statement and validates it against every existing row. NOT VALID is only
+    accepted on a table constraint, so the inline form can never skip that scan.
+    The operation is emitted for every dialect; today only the Postgres rule MG006
+    reads `add_foreign_key`.
+    """
+    column = _name(action.this)
     default = _constraint_of(action, exp.DefaultColumnConstraint)
-    return Operation(
-        kind=OpKind.add_column,
-        span=span,
-        raw=raw,
-        table=table,
-        column=_name(action.this),
-        details={
-            "type": _type_name(action.args.get("kind")),
-            "not_null": _is_not_null(action),
-            "has_default": default is not None,
-            "default_volatile": default is not None and _volatile(default.this),
-        },
-    )
+    operations = [
+        Operation(
+            kind=OpKind.add_column,
+            span=span,
+            raw=raw,
+            table=table,
+            column=column,
+            details={
+                "type": _type_name(action.args.get("kind")),
+                "not_null": _is_not_null(action),
+                "has_default": default is not None,
+                "default_volatile": default is not None and _volatile(default.this),
+            },
+        )
+    ]
+    if _constraint_of(action, exp.Reference) is not None:
+        operations.append(
+            Operation(
+                kind=OpKind.add_foreign_key,
+                span=span,
+                raw=raw,
+                table=table,
+                column=column,
+                details={"not_valid": False, "inline": True},
+            )
+        )
+    return operations
 
 
 def _alter_column(

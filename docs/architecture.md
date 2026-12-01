@@ -1,8 +1,8 @@
 # Architecture - migrate-guard
 
-Status: the flow below is the full design. Diff-base mode (`--diff-base`), the JSON and GitHub
-reporters (`--format`), `--fail-on` as a flag and `action.yml` are not built yet; everything else
-described here is.
+Status: the flow below is the full design. The JSON and GitHub reporters (`--format`),
+`--fail-on` as a flag and `action.yml` are not built yet; everything else described here is,
+diff-base mode (`--diff-base`) included.
 
 ## App flow
 
@@ -67,9 +67,10 @@ Runtime dependencies: sqlglot and click. Everything else is standard library.
 - **`config.py`** - Loads `.migrateguard.toml`, validates strictly (unknown keys are errors,
   enums checked, allow entries need a non-empty reason), merges CLI overrides into one frozen
   `Config`.
-- **`discovery.py`** - Resolves paths to migration files, classifies format by extension,
-  implements diff-base filtering via `git merge-base REF HEAD` plus `git diff --name-only`;
-  git failures become exit-2 errors carrying the git stderr line.
+- **`discovery.py`** - Resolves paths to migration files and classifies format by extension.
+- **`vcs.py`** - Diff-base filtering: narrows the discovered files via `git merge-base REF HEAD`
+  plus `git diff --name-only` and `git ls-files --others`; the only module that spawns a
+  process. git failures become exit-2 errors carrying the git stderr line.
 - **`extractors/`** - `sql.py`, `laravel.py`, `django.py`, each implementing
   `extract(path, text, dialect) -> ExtractionResult` (operations + diagnostics). The only
   layer that knows about file formats; rules never see format-specific detail.
@@ -117,7 +118,7 @@ statement or call.
 | `rename_column` | `new_name` | RENAME COLUMN, CHANGE with new name, `renameColumn`, `RenameField` |
 | `rename_table` | `new_name` | RENAME TO, `Schema::rename`, `RenameModel` |
 | `create_index` | `unique` bool, `concurrent` bool | CREATE [UNIQUE] INDEX, `->index()`, `AddIndex`, `AddIndexConcurrently` |
-| `add_foreign_key` | `not_valid` bool | ADD CONSTRAINT FOREIGN KEY, `->foreign()`, `constrained()` |
+| `add_foreign_key` | `not_valid` bool, `inline` bool (SQL only, for ADD COLUMN ... REFERENCES) | ADD CONSTRAINT FOREIGN KEY, ADD COLUMN ... REFERENCES, `->foreign()`, `constrained()` |
 | `add_unique_constraint` | `using_index` bool | ADD CONSTRAINT UNIQUE [USING INDEX], `AddConstraint(UniqueConstraint)` |
 | `drop_type` | - | DROP TYPE (Postgres) |
 | `redefine_enum` | - | MODIFY/CHANGE to ENUM(...) (MySQL), `->enum()->change()` |
@@ -239,8 +240,12 @@ NULL columns, indexes, and foreign keys in one file is the normal, safe pattern.
 2. Discover files: CLI PATHS if given, else `paths` from config (neither: exit 2). Classify
    format by extension; unreadable files are exit-2 errors, not lint results.
 3. With `--diff-base`: resolve `git merge-base REF HEAD`, run `git diff --name-only
-   --diff-filter=ACMR` across that range, intersect with the discovered set. Any git failure
-   is exit 2 with git's own message; deleted files never appear.
+   --diff-filter=ACMR` from that commit to the working tree, add untracked files git does not
+   ignore (so a new migration is checked before it is staged; in CI the working tree is the
+   commit under test), and intersect with the discovered set by resolved path. Any git failure
+   is exit 2 with git's own message, plus a `fetch-depth` hint when a shallow clone has no merge
+   base; deleted files never appear. A REF starting with `-` is refused, and git always runs
+   without a shell.
 4. Extract each file to operations, allows, and MG000 diagnostics. Extraction never raises to
    the top: an internal sqlglot error on one statement becomes MG000 at that line and the rest
    of the file continues.

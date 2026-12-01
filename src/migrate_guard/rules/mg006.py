@@ -21,7 +21,8 @@ class MG006:
     dialects = ("postgres",)
     summary = "foreign key added with immediate validation"
     explanation = """MG006 fires on ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY without
-NOT VALID.
+NOT VALID, and on ALTER TABLE ... ADD COLUMN ... REFERENCES, which adds the same
+foreign key inline and can never be NOT VALID.
 
 Adding the constraint the plain way locks the referencing table with SHARE ROW
 EXCLUSIVE and the referenced table with ROW SHARE, then reads every row of the
@@ -42,6 +43,12 @@ Safe, in two migrations:
     -- 2. later, validate the existing rows under SHARE UPDATE EXCLUSIVE
     ALTER TABLE orders VALIDATE CONSTRAINT orders_user_fk;
 
+An inline REFERENCES on a new column is the same scan in disguise:
+
+    ALTER TABLE orders ADD COLUMN user_id bigint REFERENCES users (id);
+
+Add the column bare, then add the constraint with NOT VALID as above.
+
 Clean up any orphan rows before step 2, or the validation fails and has to be
 repeated. VALIDATE CONSTRAINT on its own is never a finding.
 
@@ -60,20 +67,35 @@ Suppress one occurrence with an inline allow carrying a reason:
         if op.kind is not OpKind.add_foreign_key or op.details.get("not_valid"):
             return None
         table = op.table or "the table"
+        if op.details.get("inline"):
+            column = op.column or "the column"
+            message = (
+                f"ADD COLUMN {table}.{column} with an inline REFERENCES adds a foreign key "
+                "that is validated immediately, scanning every existing row and blocking "
+                "writes to both tables while it runs."
+            )
+            safe_alternative = (
+                f"Add {column} without REFERENCES, then ALTER TABLE {table} ADD CONSTRAINT "
+                f"<name> FOREIGN KEY ({column}) REFERENCES ... NOT VALID; and run "
+                f"ALTER TABLE {table} VALIDATE CONSTRAINT <name>; in a later migration."
+            )
+        else:
+            message = (
+                f"Adding a foreign key to {table} without NOT VALID scans every existing "
+                "row and blocks writes to both tables while it runs."
+            )
+            safe_alternative = (
+                "Add the constraint with NOT VALID now, then run ALTER TABLE "
+                f"{table} VALIDATE CONSTRAINT <name>; in a later migration, which takes "
+                "only SHARE UPDATE EXCLUSIVE."
+            )
         return Finding(
             code=self.code,
             severity=self.severity,
             span=op.span,
             table=op.table,
-            message=(
-                f"Adding a foreign key to {table} without NOT VALID scans every existing "
-                "row and blocks writes to both tables while it runs."
-            ),
-            safe_alternative=(
-                "Add the constraint with NOT VALID now, then run ALTER TABLE "
-                f"{table} VALIDATE CONSTRAINT <name>; in a later migration, which takes "
-                "only SHARE UPDATE EXCLUSIVE."
-            ),
+            message=message,
+            safe_alternative=safe_alternative,
             statement=op.raw,
         )
 
