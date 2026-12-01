@@ -54,6 +54,7 @@ def load_config(
     config_path: str | None,
     dialect_override: str | None = None,
     postgres_version_override: int | None = None,
+    fail_on_override: str | None = None,
 ) -> Config:
     """Read and validate the config file, then merge the CLI overrides into it.
 
@@ -97,6 +98,14 @@ def load_config(
                 "it must be a positive integer"
             )
         values["postgres_version"] = postgres_version_override
+
+    if fail_on_override is not None:
+        if fail_on_override not in FAIL_ON_VALUES:
+            raise MigrateGuardError(
+                f'invalid --fail-on "{fail_on_override}"; '
+                f"accepted values: {', '.join(FAIL_ON_VALUES)}"
+            )
+        values["fail_on"] = fail_on_override
 
     if values.get("dialect") is None:
         raise MigrateGuardError(
