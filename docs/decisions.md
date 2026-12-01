@@ -68,11 +68,15 @@ reviewer has to look at and dismiss.
 - A SQL file never states a column's previous type, so every `ALTER COLUMN ... TYPE` is MG001,
   and Django `AlterField` is treated the same way. `migrate-guard explain MG001` states this
   limitation, including the widenings Postgres does in place.
-- An `ADD COLUMN ... DEFAULT` counts as a constant default only when its whole expression tree is
-  literals, booleans, nulls, negation, parentheses, casts, arrays and tuples. Anything with a
-  function call or subquery is treated as volatile. Listing volatile functions instead would
-  silently pass every function the list missed. One consequence: `DEFAULT now()` is reported on
-  PostgreSQL 11+ even though Postgres classifies `now()` as stable and treats it as metadata-only.
+- An `ADD COLUMN ... DEFAULT` counts as non-volatile only when its whole expression tree is
+  literals, booleans, nulls, negation, parentheses, casts, arrays and tuples, or one of the
+  stable current-time functions: `now()`, `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `CURRENT_TIME`,
+  `LOCALTIMESTAMP`, `LOCALTIME`, `transaction_timestamp()`, `statement_timestamp()`, optionally
+  under `AT TIME ZONE`. Postgres evaluates those once per statement, so on 11+ `DEFAULT now()`
+  is metadata-only. Any other function call or subquery is treated as volatile: the list names
+  known-stable functions rather than volatile ones, because a list of volatile functions would
+  silently pass every function it missed. Reporting `DEFAULT now()` was a false positive on
+  the most common timestamp column there is, which taught users to allow MG001 by reflex.
 - A MySQL `CHANGE` that renames a column emits both `rename_column` and a type change, so it
   reports MG005 and MG001: the statement really is a rename and a full table copy.
 

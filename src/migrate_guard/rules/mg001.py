@@ -6,7 +6,8 @@ consequence: the table is unavailable for the duration.
 (a) ALTER COLUMN ... TYPE rewrites every row under ACCESS EXCLUSIVE unless the
     change is one of the widenings Postgres records as metadata only.
 (b) ADD COLUMN ... DEFAULT rewrote the whole table before Postgres 11. From 11 a
-    constant default is stored as a "missing value" and costs nothing, but a
+    non-volatile default (a constant, or a stable function such as now()) is
+    evaluated once and stored as a "missing value", so it costs nothing, but a
     volatile default still has to be evaluated per row, so it still rewrites.
 (c) SET NOT NULL takes ACCESS EXCLUSIVE and scans the table to prove no NULL
     exists. Postgres 12 skips that scan when an already-validated
@@ -56,10 +57,13 @@ Postgres, three forms:
 
 2. ADD COLUMN ... DEFAULT on PostgreSQL 10 and earlier. The default had to be
    written into every existing row, rewriting the table. From PostgreSQL 11 a
-   constant default is recorded once as a missing value and the statement is
-   metadata-only, so migrate-guard stays silent there. A volatile default such as
-   now() or gen_random_uuid() must be evaluated per row and still rewrites, on
-   every version.
+   non-volatile default is evaluated once and recorded as a missing value, so the
+   statement is metadata-only and migrate-guard stays silent there. That covers
+   constants and the stable current-time functions now(), CURRENT_TIMESTAMP,
+   CURRENT_DATE, LOCALTIMESTAMP and friends, which give every existing row the
+   time the migration ran. A volatile default such as clock_timestamp(), random()
+   or gen_random_uuid() must be evaluated per row and still rewrites, on every
+   version.
 
 3. SET NOT NULL. It takes ACCESS EXCLUSIVE and scans the whole table to prove no
    NULL exists. PostgreSQL 12 and later skip the scan when a validated

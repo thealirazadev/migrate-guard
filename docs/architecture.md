@@ -180,8 +180,9 @@ Per-rule detection and suppression detail:
   safe-widening list (varchar(n) to larger varchar or text, numeric(p,s) to higher precision
   same scale, varbit widening) - everything else, including any change with unknown old type,
   rewrites under ACCESS EXCLUSIVE; (b) `add_column` with a default on `postgres_version < 11`
-  (whole-table rewrite; on 11+ a non-volatile default is metadata-only and must not fire, while
-  a volatile default such as `now()` still rewrites and fires); (c) `set_not_null`, which takes
+  (whole-table rewrite; on 11+ a non-volatile default, including a stable one such as `now()`,
+  is metadata-only and must not fire, while a volatile default such as `clock_timestamp()` still
+  rewrites and fires); (c) `set_not_null`, which takes
   ACCESS EXCLUSIVE and scans the table - suppressed when `postgres_version >= 12` and an
   earlier op in the same file added and validated a `CHECK (col IS NOT NULL) NOT VALID`
   (Postgres then skips the scan). MySQL trigger: `alter_column_type` unless the change is
