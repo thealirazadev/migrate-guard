@@ -62,9 +62,7 @@ prepare_diff_base() {
   for step in "${DEEPEN_STEPS[@]}"; do
     has_merge_base "$ref" && return 0
     [[ $(git rev-parse --is-shallow-repository) == true ]] || return 0
-    # --deepen moves every shallow boundary back, HEAD's one-commit boundary included, so
-    # HEAD needs no want of its own. Passing its commit kept HEAD one commit deep on git 2.56.
-    fetch --deepen="$step" origin "$refspec" || return 0
+    fetch --deepen="$step" origin "$refspec" "$(git rev-parse HEAD)" || return 0
   done
   if ! has_merge_base "$ref" && [[ $(git rev-parse --is-shallow-repository) == true ]]; then
     fetch --unshallow origin "$refspec" || return 0
