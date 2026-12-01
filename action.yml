@@ -1,0 +1,77 @@
+name: migrate-guard
+description: Lint database migrations for operations that lock or rewrite tables in production.
+author: Ali Raza
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  paths:
+    description: Space- or newline-separated files or directories passed to `check`. Empty uses `paths` from the config file.
+    required: false
+    default: ""
+  config:
+    description: Config file path. Empty lets the CLI read ./.migrateguard.toml when present.
+    required: false
+    default: ""
+  diff-base:
+    description: Git ref passed as --diff-base. `auto` uses the base branch on pull requests and runs every file otherwise; empty always runs every file.
+    required: false
+    default: auto
+  fail-on:
+    description: Lowest severity that fails the step (`error` or `warning`). Empty uses the config file.
+    required: false
+    default: ""
+  format:
+    description: Output format (`github`, `text` or `json`).
+    required: false
+    default: github
+  version:
+    description: migrate-guard version to install from PyPI. Empty installs the action's own source at the ref you pinned.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      id: python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+        update-environment: false
+
+    - name: Install migrate-guard
+      id: install
+      shell: bash
+      env:
+        MG_PYTHON: ${{ steps.python.outputs.python-path }}
+        MG_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        venv="$RUNNER_TEMP/migrate-guard-venv"
+        "$MG_PYTHON" -m venv "$venv"
+        bin_dir="$venv/bin"
+        if [[ "$RUNNER_OS" == "Windows" ]]; then bin_dir="$venv/Scripts"; fi
+        if [[ -n "$MG_VERSION" ]]; then
+          if [[ ! "$MG_VERSION" =~ ^[0-9][0-9A-Za-z.+!_-]*$ ]]; then
+            echo "::error title=migrate-guard::version input is not a version number"
+            exit 2
+          fi
+          spec="migrate-guard==$MG_VERSION"
+        else
+          spec="$GITHUB_ACTION_PATH"
+        fi
+        "$bin_dir/python" -m pip install --quiet --disable-pip-version-check "$spec"
+        echo "bin=$bin_dir/migrate-guard" >> "$GITHUB_OUTPUT"
+
+    - name: Check migrations
+      shell: bash
+      env:
+        MG_BIN: ${{ steps.install.outputs.bin }}
+        MG_PATHS: ${{ inputs.paths }}
+        MG_CONFIG: ${{ inputs.config }}
+        MG_DIFF_BASE: ${{ inputs.diff-base }}
+        MG_FAIL_ON: ${{ inputs.fail-on }}
+        MG_FORMAT: ${{ inputs.format }}
+      run: '"$GITHUB_ACTION_PATH/scripts/action-run.sh"'
