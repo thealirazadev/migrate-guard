@@ -293,7 +293,7 @@ def _action(
     not_valid: bool,
 ) -> list[Operation]:
     if isinstance(action, exp.ColumnDef):
-        return [_add_column(action, span, raw, table)]
+        return _add_column(action, span, raw, table)
     if isinstance(action, exp.AlterColumn):
         return [_alter_column(action, span, raw, table)]
     if isinstance(action, exp.ModifyColumn):
@@ -337,21 +337,46 @@ def _action(
     return [_other(span, raw, "ALTER TABLE", table)]
 
 
-def _add_column(action: exp.ColumnDef, span: SourceSpan, raw: str, table: str | None) -> Operation:
+def _add_column(
+    action: exp.ColumnDef, span: SourceSpan, raw: str, table: str | None
+) -> list[Operation]:
+    """ADD COLUMN, plus a foreign key when the new column carries an inline REFERENCES.
+
+    `ADD COLUMN user_id int REFERENCES users (id)` adds a foreign key in the same
+    statement and validates it against every existing row. NOT VALID is only
+    accepted on a table constraint, so the inline form can never skip that scan.
+    The operation is emitted for every dialect; today only the Postgres rule MG006
+    reads `add_foreign_key`.
+    """
+    column = _name(action.this)
     default = _constraint_of(action, exp.DefaultColumnConstraint)
-    return Operation(
-        kind=OpKind.add_column,
-        span=span,
-        raw=raw,
-        table=table,
-        column=_name(action.this),
-        details={
-            "type": _type_name(action.args.get("kind")),
-            "not_null": _is_not_null(action),
-            "has_default": default is not None,
-            "default_volatile": default is not None and _volatile(default.this),
-        },
-    )
+    operations = [
+        Operation(
+            kind=OpKind.add_column,
+            span=span,
+            raw=raw,
+            table=table,
+            column=column,
+            details={
+                "type": _type_name(action.args.get("kind")),
+                "not_null": _is_not_null(action),
+                "has_default": default is not None,
+                "default_volatile": default is not None and _volatile(default.this),
+            },
+        )
+    ]
+    if _constraint_of(action, exp.Reference) is not None:
+        operations.append(
+            Operation(
+                kind=OpKind.add_foreign_key,
+                span=span,
+                raw=raw,
+                table=table,
+                column=column,
+                details={"not_valid": False, "inline": True},
+            )
+        )
+    return operations
 
 
 def _alter_column(
