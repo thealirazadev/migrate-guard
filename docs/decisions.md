@@ -103,6 +103,16 @@ than a guess. Bug found by running against real projects: every create-table mig
 MG004 because `Schema::dropIfExists` in `down()` was linted. Only `up()` runs on deploy, so the
 extractor now blanks everything outside `up()`; files without an `up()` are scanned whole.
 
+Inside a `Schema::table` closure each `$table->...` statement is read as a call chain, so the
+column method, its modifiers and `->change()` are seen together: a column method adds a column
+that is NOT NULL unless `->nullable()` is chained (Laravel's own default, and the source of most
+MG003 findings in Laravel code), `->default()`, `->useCurrent()` and the increments family set
+the default flags the same way the SQL extractor does for what Laravel compiles them to,
+`->change()` is a type change (a SET NOT NULL on Postgres for `->nullable(false)->change()`, an
+enum redefinition on MySQL for `->enum()->change()`), and `->foreign()` or `->constrained()` is
+a foreign key. Before this, all of those produced no operation and the Laravel spelling of an
+MG001, MG003 or MG006 change passed silently.
+
 ## 10. Django: default table names and the `atomic` check
 
 Django operations name a model, not a table, so the extractor derives Django's default
