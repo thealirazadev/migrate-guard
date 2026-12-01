@@ -52,9 +52,10 @@ MULTI_DROP = re.compile(
 )
 DROP_KINDS = {"TABLE": OpKind.drop_table, "TYPE": OpKind.drop_type}
 
-# A default is metadata-only on Postgres 11+ only when it is a constant
-# expression. Anything built from a function or a subquery is treated as
-# volatile, so an unrecognized default errs toward a finding.
+# A default is metadata-only on Postgres 11+ only when it is not volatile: constant
+# expressions, plus the stable current-time functions below. Anything else built
+# from a function or a subquery is treated as volatile, so an unrecognized default
+# errs toward a finding.
 CONSTANT_NODES = (
     exp.Literal,
     exp.Boolean,
@@ -67,6 +68,20 @@ CONSTANT_NODES = (
     exp.Array,
     exp.Tuple,
 )
+# now(), CURRENT_TIMESTAMP and the other SQL-standard current-time functions are
+# STABLE in Postgres: one value for the whole statement, which ADD COLUMN stores
+# once as the missing value. sqlglot normalizes them to these nodes; AT TIME ZONE
+# over a stable value is still stable. clock_timestamp() and timeofday() are
+# volatile, parse as anonymous functions, and stay out of both lists.
+STABLE_TIME_NODES = (
+    exp.CurrentTimestamp,
+    exp.CurrentDate,
+    exp.CurrentTime,
+    exp.Localtimestamp,
+    exp.Localtime,
+    exp.AtTimeZone,
+)
+STABLE_TIME_FUNCTIONS = frozenset({"transaction_timestamp", "statement_timestamp"})
 
 
 def extract(path: str, text: str, dialect: str, first_line: int = 1) -> ExtractionResult:
@@ -533,7 +548,13 @@ def _constraint_of(definition: exp.ColumnDef, kind: type[exp.Expression]) -> exp
 def _volatile(default: exp.Expression | None) -> bool:
     if default is None:
         return False
-    return not all(isinstance(node, CONSTANT_NODES) for node in default.walk())
+    return not all(_non_volatile_node(node) for node in default.walk())
+
+
+def _non_volatile_node(node: exp.Expression) -> bool:
+    if isinstance(node, CONSTANT_NODES + STABLE_TIME_NODES):
+        return True
+    return isinstance(node, exp.Anonymous) and node.name.casefold() in STABLE_TIME_FUNCTIONS
 
 
 def _type_name(dtype: exp.Expression | None) -> str | None:

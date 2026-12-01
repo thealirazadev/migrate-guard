@@ -159,7 +159,7 @@ def test_add_column_records_nullability_and_default_shape() -> None:
     plain = one("ALTER TABLE users ADD COLUMN email text")
     enforced = one("ALTER TABLE users ADD COLUMN email text NOT NULL")
     constant = one("ALTER TABLE users ADD COLUMN email text NOT NULL DEFAULT ''")
-    volatile = one("ALTER TABLE users ADD COLUMN c timestamptz DEFAULT now()")
+    volatile = one("ALTER TABLE users ADD COLUMN c timestamptz DEFAULT clock_timestamp()")
 
     assert plain.details == {
         "type": "text",
@@ -185,14 +185,17 @@ def test_add_column_records_nullability_and_default_shape() -> None:
         ("''", False),
         ("'{}'::jsonb", False),
         ("true", False),
-        ("now()", True),
-        ("CURRENT_TIMESTAMP", True),
+        ("now()", False),
+        ("CURRENT_TIMESTAMP", False),
+        ("clock_timestamp()", True),
         ("gen_random_uuid()", True),
         ("random()", True),
         ("(SELECT 1)", True),
     ],
 )
-def test_only_constant_defaults_count_as_non_volatile(default: str, volatile: bool) -> None:
+def test_only_constant_and_stable_defaults_count_as_non_volatile(
+    default: str, volatile: bool
+) -> None:
     op = one(f"ALTER TABLE users ADD COLUMN x text DEFAULT {default}")
 
     assert op.details["default_volatile"] is volatile
