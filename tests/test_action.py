@@ -178,13 +178,27 @@ def test_exit_code_of_the_cli_is_the_step_result(tmp_path: Path) -> None:
 
 def test_auto_diff_base_fetches_just_enough_history(tmp_path: Path) -> None:
     work = pull_request_checkout(tmp_path, base_commits=200, main_ahead=80)
+    trace = tmp_path / "git-trace.txt"
 
-    code, args = run_action(work, tmp_path, MG_DIFF_BASE="auto", GITHUB_BASE_REF="main")
+    code, args = run_action(
+        work, tmp_path, MG_DIFF_BASE="auto", GITHUB_BASE_REF="main", GIT_TRACE=str(trace)
+    )
 
     assert code == 0
     assert args == ["check", "--diff-base", "origin/main", "--"]
     assert git(work, "log", "-1", "--format=%s", git(work, "merge-base", "origin/main", "HEAD"))
-    assert git(work, "rev-parse", "--is-shallow-repository") == "true"
+    assert git(work, "rev-parse", "--is-shallow-repository") == "true", fetch_report(work, trace)
+
+
+def fetch_report(work: Path, trace: Path) -> str:
+    """What the run script fetched, so a history-depth failure shows its own cause."""
+    commands = [
+        line.split("trace: built-in: ", 1)[1]
+        for line in trace.read_text(encoding="utf-8").splitlines()
+        if "trace: built-in: git fetch" in line or "trace: built-in: git merge-base" in line
+    ]
+    depths = {ref: git(work, "rev-list", "--count", ref) for ref in ("HEAD", "origin/main")}
+    return f"{git(work, 'version')}; commits fetched {depths}; ran {commands}"
 
 
 def test_auto_diff_base_unshallows_when_the_branch_point_is_far_back(tmp_path: Path) -> None:
