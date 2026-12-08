@@ -111,7 +111,8 @@ file, line, code):
 ```
 
 - `schema_version` bumps only on breaking schema changes (major release).
-- `table` and `allow_reason` are `null` when not applicable; keys are never omitted.
+- `table` and `allow_reason` are `null` when not applicable, and `postgres_version` is `null`
+  when `dialect` is `mysql`; keys are never omitted.
 - `verdict` is `"pass"` or `"fail"` and always agrees with the exit code (`fail` iff exit 1).
 
 ### GitHub annotations output (`--format github`)
@@ -121,7 +122,7 @@ One workflow-command line per finding, then the plain-text summary for the job l
 ```
 ::error file=db/migrations/0042_add_email_index.sql,line=7,title=MG002::CREATE INDEX without CONCURRENTLY blocks all writes to users for the duration of the build. Safe alternative: CREATE INDEX CONCURRENTLY users_email_idx ON users (email); run it outside a transaction.
 ::warning file=db/migrations/0045_enum.sql,line=3,title=MG008::Enum redefinition may remove or reorder members, which copies the table and can corrupt values.
-::notice file=db/migrations/0043_cleanup.sql,line=3,title=MG004 (allowed)::DROP TABLE audit_legacy allowed: retired 2026-06, approved OPS-1123
+::notice file=db/migrations/0043_cleanup.sql,line=3,title=MG004 (allowed)::DROP TABLE removes audit_legacy and its data permanently. Allowed: retired 2026-06, approved OPS-1123
 checked 12 files, 41 statements
 2 findings: 1 error (1 gating), 1 warning, 1 allowed
 verdict: FAIL (fail_on = error)
@@ -129,7 +130,9 @@ verdict: FAIL (fail_on = error)
 
 Severity mapping: `error` findings emit `::error`, `warning` findings emit `::warning`,
 allowed findings emit `::notice` with the justification. Message text has newlines collapsed
-to spaces (workflow commands are single-line).
+to spaces (workflow commands are single-line), and `%`, CR and LF are escaped in messages, plus
+`:` and `,` in properties, so text from a scanned migration can never start a command of its
+own.
 
 ---
 

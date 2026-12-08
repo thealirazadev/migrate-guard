@@ -9,9 +9,10 @@ sqlglot models most ALTER forms as an `Alter` node with typed actions, but a few
 Postgres forms fall back to a generic `Command` holding the raw tail. The two
 that matter to the rules (VALIDATE CONSTRAINT and ADD CONSTRAINT ... UNIQUE
 USING INDEX) are recovered from that tail with anchored, bounded regexes;
-everything else a `Command` covers stays unmapped rather than guessed at. An
-ALTER TABLE that lands there is still reported as MG000, because a multi-action
-ALTER hides drops and rewrites and silence would read as a clean bill of health.
+everything else a `Command` covers stays unmapped rather than guessed at. A
+multi-action ALTER TABLE that lands there is split into its actions, each parsed
+on its own; any ALTER TABLE action that still maps to nothing is reported as
+MG000, because silence would read as a clean bill of health.
 """
 
 from __future__ import annotations
@@ -40,10 +41,31 @@ UNIQUE_USING_INDEX = re.compile(
     re.IGNORECASE,
 )
 ALTER_TABLE_TAIL = re.compile(r"^TABLE\s", re.IGNORECASE)
+# The head of an ALTER TABLE, so a statement sqlglot cannot parse whole can be split
+# into its comma-separated actions and each action parsed as its own ALTER TABLE.
+ALTER_TABLE_HEAD = re.compile(
+    rf"^ALTER\s+TABLE\s+(?P<if_exists>IF\s+EXISTS\s+)?(?:ONLY\s+)?(?P<table>{IDENTIFIER})\s+",
+    re.IGNORECASE,
+)
+# MySQL table options that can trail the actions. They choose how the ALTER runs and
+# change nothing in the schema, so they are not actions to check.
+MYSQL_ALTER_OPTION = re.compile(r"^(?:ALGORITHM|LOCK)\s*=?\s*\w{1,16}$", re.IGNORECASE)
+# sqlglot rejects a DROP that names more than one object, so `DROP TABLE a, b` would
+# otherwise surface only as an MG000 warning and a two-table drop would pass the gate.
+# The statement is matched whole (whitespace collapsed first), so anything beyond a
+# plain list of identifiers still falls through to MG000 rather than being guessed at.
+MULTI_DROP = re.compile(
+    rf"^DROP\s+(?P<kind>TABLE|TYPE)\s+(?:IF\s+EXISTS\s+)?"
+    rf"(?P<names>{IDENTIFIER}(?:\s*,\s*{IDENTIFIER})+)"
+    r"(?:\s+(?:CASCADE|RESTRICT))?$",
+    re.IGNORECASE,
+)
+DROP_KINDS = {"TABLE": OpKind.drop_table, "TYPE": OpKind.drop_type}
 
-# A default is metadata-only on Postgres 11+ only when it is a constant
-# expression. Anything built from a function or a subquery is treated as
-# volatile, so an unrecognized default errs toward a finding.
+# A default is metadata-only on Postgres 11+ only when it is not volatile: constant
+# expressions, plus the stable current-time functions below. Anything else built
+# from a function or a subquery is treated as volatile, so an unrecognized default
+# errs toward a finding.
 CONSTANT_NODES = (
     exp.Literal,
     exp.Boolean,
@@ -56,14 +78,35 @@ CONSTANT_NODES = (
     exp.Array,
     exp.Tuple,
 )
+# now(), CURRENT_TIMESTAMP and the other SQL-standard current-time functions are
+# STABLE in Postgres: one value for the whole statement, which ADD COLUMN stores
+# once as the missing value. sqlglot normalizes them to these nodes; AT TIME ZONE
+# over a stable value is still stable. clock_timestamp() and timeofday() are
+# volatile, parse as anonymous functions, and stay out of both lists.
+STABLE_TIME_NODES = (
+    exp.CurrentTimestamp,
+    exp.CurrentDate,
+    exp.CurrentTime,
+    exp.Localtimestamp,
+    exp.Localtime,
+    exp.AtTimeZone,
+)
+STABLE_TIME_FUNCTIONS = frozenset({"transaction_timestamp", "statement_timestamp"})
+# Postgres serial pseudo-types: shorthand for an integer column with DEFAULT nextval(...).
+SERIAL_TYPES = frozenset({"serial", "bigserial", "smallserial", "serial2", "serial4", "serial8"})
 
 
-def extract(path: str, text: str, dialect: str) -> ExtractionResult:
-    """Map one SQL file to operations plus MG000 diagnostics."""
+def extract(path: str, text: str, dialect: str, first_line: int = 1) -> ExtractionResult:
+    """Map one SQL file to operations plus MG000 diagnostics.
+
+    `first_line` is the file line `text` starts on. It is 1 for a .sql file and the
+    line of the string literal when the SQL is embedded in a Laravel or Django
+    migration, so findings and inline allows line up with the file the user edits.
+    """
     try:
-        statements = _split(text, dialect)
+        statements = _split(text, dialect, first_line)
     except (SqlglotError, RecursionError):
-        span = SourceSpan(file=path, line=1)
+        span = SourceSpan(file=path, line=first_line)
         return ExtractionResult(
             diagnostics=(
                 mg000.diagnostic(
@@ -86,6 +129,10 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
             )
             mapped = _operations(expression, span, raw)
         except (SqlglotError, RecursionError):
+            multi_drop = _multi_drop(statement, span, raw)
+            if multi_drop:
+                operations.extend(multi_drop)
+                continue
             # A parser failure is a problem with the scanned file, so it stays a
             # finding: one bad statement must not abort the whole run.
             diagnostics.append(
@@ -98,14 +145,23 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
             )
             continue
         if not mapped and _is_unmapped_alter_table(expression):
-            diagnostics.append(
-                mg000.diagnostic(
-                    span,
-                    raw,
-                    "This ALTER TABLE uses a form migrate-guard cannot map to a known "
-                    "operation, so nothing in it was checked.",
+            split = _alter_actions(statement, dialect, span, raw)
+            if split is not None:
+                mapped, unmapped = split
+            if split is None or unmapped:
+                diagnostics.append(
+                    mg000.diagnostic(
+                        span,
+                        raw,
+                        (
+                            "This ALTER TABLE uses a form migrate-guard cannot map to a known "
+                            "operation, so nothing in it was checked."
+                            if not mapped
+                            else "Part of this ALTER TABLE uses a form migrate-guard cannot map "
+                            "to a known operation, so that part was not checked."
+                        ),
+                    )
                 )
-            )
         operations.extend(mapped)
 
     return ExtractionResult(
@@ -115,7 +171,7 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
     )
 
 
-def _split(text: str, dialect: str) -> list[tuple[str, int]]:
+def _split(text: str, dialect: str, first_line: int = 1) -> list[tuple[str, int]]:
     """Split on semicolon tokens, keeping each statement's first line number."""
     groups: list[list[Token]] = []
     current: list[Token] = []
@@ -128,7 +184,8 @@ def _split(text: str, dialect: str) -> list[tuple[str, int]]:
         current.append(token)
     if current:
         groups.append(current)
-    return [(text[group[0].start : group[-1].end + 1], group[0].line) for group in groups]
+    offset = first_line - 1
+    return [(text[group[0].start : group[-1].end + 1], group[0].line + offset) for group in groups]
 
 
 def _operations(expression: exp.Expression, span: SourceSpan, raw: str) -> list[Operation]:
@@ -171,11 +228,24 @@ def _create(expression: exp.Create, span: SourceSpan, raw: str) -> list[Operatio
 
 def _drop(expression: exp.Drop, span: SourceSpan, raw: str) -> list[Operation]:
     kind = str(expression.args.get("kind") or "").upper()
-    if kind == "TABLE":
-        return [Operation(kind=OpKind.drop_table, span=span, raw=raw, table=_table(expression))]
-    if kind == "TYPE":
-        return [Operation(kind=OpKind.drop_type, span=span, raw=raw, table=_table(expression))]
+    if kind in DROP_KINDS:
+        # One operation per dropped object, so each table gets its own MG004 and the
+        # new-table exemption applies table by table.
+        names = [table.name or None for table in expression.find_all(exp.Table)] or [None]
+        return [Operation(kind=DROP_KINDS[kind], span=span, raw=raw, table=name) for name in names]
     return [_other(span, raw, f"DROP {kind}" if kind else "DROP", None)]
+
+
+def _multi_drop(statement: str, span: SourceSpan, raw: str) -> list[Operation]:
+    """`DROP TABLE a, b` and `DROP TYPE a, b`, which sqlglot cannot parse, one op per name."""
+    match = MULTI_DROP.match(" ".join(statement.split()))
+    if match is None:
+        return []
+    kind = DROP_KINDS[match["kind"].upper()]
+    return [
+        Operation(kind=kind, span=span, raw=raw, table=_identifier(name.strip()))
+        for name in match["names"].split(",")
+    ]
 
 
 def _dml(expression: exp.Expression, span: SourceSpan, raw: str) -> list[Operation]:
@@ -204,6 +274,66 @@ def _is_unmapped_alter_table(expression: exp.Expression) -> bool:
     if str(expression.this or "").upper() != "ALTER":
         return False
     return ALTER_TABLE_TAIL.match(_command_tail(expression)) is not None
+
+
+def _alter_actions(
+    statement: str, dialect: str, span: SourceSpan, raw: str
+) -> tuple[list[Operation], bool] | None:
+    """Check a multi-action ALTER TABLE one action at a time.
+
+    sqlglot cannot parse many comma-separated ALTER TABLE forms as a whole, which would
+    leave a DROP COLUMN or a SET NOT NULL among them unchecked. The actions are split
+    on top-level commas and each is parsed as `ALTER TABLE <table> <action>`, so NOT
+    VALID also stays with the action it belongs to. Returns the operations and whether
+    any action still could not be mapped, or None when the statement does not split.
+    """
+    head = ALTER_TABLE_HEAD.match(statement)
+    if head is None:
+        return None
+    actions = _top_level_parts(statement[head.end() :], dialect)
+    if actions is None or len(actions) < 2:
+        return None
+
+    prefix = f"ALTER TABLE {head['if_exists'] or ''}{head['table']} "
+    operations: list[Operation] = []
+    unmapped = False
+    for action in actions:
+        if dialect == "mysql" and MYSQL_ALTER_OPTION.match(action):
+            continue
+        try:
+            expression = sqlglot.parse_one(
+                prefix + action, read=dialect, error_level=sqlglot.ErrorLevel.RAISE
+            )
+            mapped = _operations(expression, span, raw)
+        except (SqlglotError, RecursionError):
+            mapped = []
+        if not mapped:
+            unmapped = True
+        operations.extend(mapped)
+    return operations, unmapped
+
+
+def _top_level_parts(text: str, dialect: str) -> list[str] | None:
+    """`text` split on commas outside parentheses and brackets, each part stripped."""
+    try:
+        tokens = sqlglot.tokenize(text, read=dialect)
+    except (SqlglotError, RecursionError):
+        return None
+    opening = {TokenType.L_PAREN, TokenType.L_BRACKET}
+    closing = {TokenType.R_PAREN, TokenType.R_BRACKET}
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for token in tokens:
+        if token.token_type in opening:
+            depth += 1
+        elif token.token_type in closing:
+            depth -= 1
+        elif token.token_type is TokenType.COMMA and depth == 0:
+            parts.append(text[start : token.start].strip())
+            start = token.end + 1
+    parts.append(text[start:].strip())
+    return parts if all(parts) else None
 
 
 def _command_tail(expression: exp.Command) -> str:
@@ -259,7 +389,7 @@ def _action(
     not_valid: bool,
 ) -> list[Operation]:
     if isinstance(action, exp.ColumnDef):
-        return [_add_column(action, span, raw, table)]
+        return _add_column(action, span, raw, table)
     if isinstance(action, exp.AlterColumn):
         return [_alter_column(action, span, raw, table)]
     if isinstance(action, exp.ModifyColumn):
@@ -303,21 +433,70 @@ def _action(
     return [_other(span, raw, "ALTER TABLE", table)]
 
 
-def _add_column(action: exp.ColumnDef, span: SourceSpan, raw: str, table: str | None) -> Operation:
+def _add_column(
+    action: exp.ColumnDef, span: SourceSpan, raw: str, table: str | None
+) -> list[Operation]:
+    """ADD COLUMN, plus a foreign key when the new column carries an inline REFERENCES.
+
+    `ADD COLUMN user_id int REFERENCES users (id)` adds a foreign key in the same
+    statement and validates it against every existing row. NOT VALID is only
+    accepted on a table constraint, so the inline form can never skip that scan.
+    The operation is emitted for every dialect; today only the Postgres rule MG006
+    reads `add_foreign_key`.
+    """
+    column = _name(action.this)
+    column_type = _type_name(action.args.get("kind"))
     default = _constraint_of(action, exp.DefaultColumnConstraint)
-    return Operation(
-        kind=OpKind.add_column,
-        span=span,
-        raw=raw,
-        table=table,
-        column=_name(action.this),
-        details={
-            "type": _type_name(action.args.get("kind")),
-            "not_null": _is_not_null(action),
-            "has_default": default is not None,
-            "default_volatile": default is not None and _volatile(default.this),
-        },
-    )
+    details: dict[str, object] = {
+        "type": column_type,
+        "not_null": _is_not_null(action),
+        "has_default": default is not None,
+        "default_volatile": default is not None and _volatile(default.this),
+    }
+    per_row = _per_row_fill(action, column_type)
+    if per_row is not None:
+        details.update(has_default=True, default_volatile=True, fill=per_row)
+    operations = [
+        Operation(
+            kind=OpKind.add_column,
+            span=span,
+            raw=raw,
+            table=table,
+            column=column,
+            details=details,
+        )
+    ]
+    if _constraint_of(action, exp.Reference) is not None:
+        operations.append(
+            Operation(
+                kind=OpKind.add_foreign_key,
+                span=span,
+                raw=raw,
+                table=table,
+                column=column,
+                details={"not_valid": False, "inline": True},
+            )
+        )
+    return operations
+
+
+def _per_row_fill(action: exp.ColumnDef, column_type: str | None) -> str | None:
+    """How a new column gets a value computed for each existing row, or None.
+
+    serial types are DEFAULT nextval(...), identity columns draw from a sequence, and a
+    STORED generated column evaluates its expression per row: all three rewrite the
+    table on every Postgres version. sqlglot reads GENERATED ALWAYS AS (expr) without
+    STORED, a virtual column on PostgreSQL 18, as an identity constraint carrying the
+    expression; that form is computed on read and fills nothing.
+    """
+    if column_type in SERIAL_TYPES:
+        return "serial"
+    identity = _constraint_of(action, exp.GeneratedAsIdentityColumnConstraint)
+    if identity is not None and identity.args.get("expression") is None:
+        return "identity"
+    if _constraint_of(action, exp.ComputedColumnConstraint) is not None:
+        return "generated"
+    return None
 
 
 def _alter_column(
@@ -474,7 +653,13 @@ def _constraint_of(definition: exp.ColumnDef, kind: type[exp.Expression]) -> exp
 def _volatile(default: exp.Expression | None) -> bool:
     if default is None:
         return False
-    return not all(isinstance(node, CONSTANT_NODES) for node in default.walk())
+    return not all(_non_volatile_node(node) for node in default.walk())
+
+
+def _non_volatile_node(node: exp.Expression) -> bool:
+    if isinstance(node, CONSTANT_NODES + STABLE_TIME_NODES):
+        return True
+    return isinstance(node, exp.Anonymous) and node.name.casefold() in STABLE_TIME_FUNCTIONS
 
 
 def _type_name(dtype: exp.Expression | None) -> str | None:

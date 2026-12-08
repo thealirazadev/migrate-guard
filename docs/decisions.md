@@ -52,8 +52,11 @@ would be worse than none. Bugs found while hardening this line:
 - sqlglot keeps ALTER forms it does not model as a generic `Command`. Treating every `Command` as
   "no operation" swallowed multi-action ALTERs, so
   `ALTER TABLE users ADD COLUMN a int, DROP COLUMN legacy_flag;` reported a clean file and hid a
-  drop. An unmapped `ALTER TABLE` now produces MG000; other `Command` statements (`SET`,
-  `VACUUM`, `ALTER SEQUENCE`) stay silent so valid SQL does not drown in noise.
+  drop. Such an `ALTER TABLE` is now split on its top-level commas and each action is parsed
+  as its own `ALTER TABLE <table> <action>`, so the drop gates under MG004 and `NOT VALID` stays
+  with the action it belongs to. Only actions that still map to nothing produce MG000; other
+  `Command` statements (`SET`, `VACUUM`, `ALTER SEQUENCE`) stay silent so valid SQL does not
+  drown in noise.
 - Two safe Postgres forms that sqlglot leaves as a `Command`, `VALIDATE CONSTRAINT` and
   `ADD CONSTRAINT ... UNIQUE USING INDEX`, are recovered with two anchored, length-bounded
   regexes, because MG001 and MG007 must recognize them to stay silent on the documented safe
@@ -68,11 +71,24 @@ reviewer has to look at and dismiss.
 - A SQL file never states a column's previous type, so every `ALTER COLUMN ... TYPE` is MG001,
   and Django `AlterField` is treated the same way. `migrate-guard explain MG001` states this
   limitation, including the widenings Postgres does in place.
-- An `ADD COLUMN ... DEFAULT` counts as a constant default only when its whole expression tree is
-  literals, booleans, nulls, negation, parentheses, casts, arrays and tuples. Anything with a
-  function call or subquery is treated as volatile. Listing volatile functions instead would
-  silently pass every function the list missed. One consequence: `DEFAULT now()` is reported on
-  PostgreSQL 11+ even though Postgres classifies `now()` as stable and treats it as metadata-only.
+- An `ADD COLUMN ... DEFAULT` counts as non-volatile only when its whole expression tree is
+  literals, booleans, nulls, negation, parentheses, casts, arrays and tuples, or one of the
+  stable current-time functions: `now()`, `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `CURRENT_TIME`,
+  `LOCALTIMESTAMP`, `LOCALTIME`, `transaction_timestamp()`, `statement_timestamp()`, optionally
+  under `AT TIME ZONE`. Postgres evaluates those once per statement, so on 11+ `DEFAULT now()`
+  is metadata-only. Any other function call or subquery is treated as volatile: the list names
+  known-stable functions rather than volatile ones, because a list of volatile functions would
+  silently pass every function it missed. Reporting `DEFAULT now()` was a false positive on
+  the most common timestamp column there is, which taught users to allow MG001 by reflex.
+  Laravel `->useCurrent()` and Django `db_default=Now()` (which Django compiles to
+  `STATEMENT_TIMESTAMP()`) or `TransactionNow()` are read the same way, so one column add gets
+  the same codes in every input format; any other Django database function stays volatile.
+- A column that fills existing rows with a per-row value is a rewrite on every version even
+  though it carries no volatile `DEFAULT` expression: a serial type (`DEFAULT nextval(...)`),
+  `GENERATED ... AS IDENTITY`, and a `STORED` generated column. Laravel `increments`,
+  `->generatedAs()` and `->storedAs()` and a Django `GeneratedField(db_persist=True)` map to the
+  same `fill`. A virtual generated column (PostgreSQL 18, Laravel `->virtualAs()`, Django
+  `db_persist=False`) is computed on read, so it neither rewrites nor counts as MG003.
 - A MySQL `CHANGE` that renames a column emits both `rename_column` and a type change, so it
   reports MG005 and MG001: the statement really is a rename and a full table copy.
 
@@ -102,6 +118,16 @@ parser dependency and means SQL inside a comment cannot produce findings. `DB::s
 than a guess. Bug found by running against real projects: every create-table migration reported
 MG004 because `Schema::dropIfExists` in `down()` was linted. Only `up()` runs on deploy, so the
 extractor now blanks everything outside `up()`; files without an `up()` are scanned whole.
+
+Inside a `Schema::table` closure each `$table->...` statement is read as a call chain, so the
+column method, its modifiers and `->change()` are seen together: a column method adds a column
+that is NOT NULL unless `->nullable()` is chained (Laravel's own default, and the source of most
+MG003 findings in Laravel code), `->default()`, `->useCurrent()` and the increments family set
+the default flags the same way the SQL extractor does for what Laravel compiles them to,
+`->change()` is a type change (a SET NOT NULL on Postgres for `->nullable(false)->change()`, an
+enum redefinition on MySQL for `->enum()->change()`), and `->foreign()` or `->constrained()` is
+a foreign key. Before this, all of those produced no operation and the Laravel spelling of an
+MG001, MG003 or MG006 change passed silently.
 
 ## 10. Django: default table names and the `atomic` check
 

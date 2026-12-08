@@ -1,8 +1,8 @@
 # Architecture - migrate-guard
 
-Status: the flow below is the full design. Diff-base mode (`--diff-base`), the JSON and GitHub
-reporters (`--format`), `--fail-on` as a flag and `action.yml` are not built yet; everything else
-described here is.
+Status: the flow below is the full design. Only the composite GitHub Action (`action.yml`) is
+not built yet; everything else described here is, including the JSON and GitHub reporters
+(`--format`), `--fail-on` and diff-base mode (`--diff-base`).
 
 ## App flow
 
@@ -67,9 +67,10 @@ Runtime dependencies: sqlglot and click. Everything else is standard library.
 - **`config.py`** - Loads `.migrateguard.toml`, validates strictly (unknown keys are errors,
   enums checked, allow entries need a non-empty reason), merges CLI overrides into one frozen
   `Config`.
-- **`discovery.py`** - Resolves paths to migration files, classifies format by extension,
-  implements diff-base filtering via `git merge-base REF HEAD` plus `git diff --name-only`;
-  git failures become exit-2 errors carrying the git stderr line.
+- **`discovery.py`** - Resolves paths to migration files and classifies format by extension.
+- **`vcs.py`** - Diff-base filtering: narrows the discovered files via `git merge-base REF HEAD`
+  plus `git diff --name-only` and `git ls-files --others`; the only module that spawns a
+  process. git failures become exit-2 errors carrying the git stderr line.
 - **`extractors/`** - `sql.py`, `laravel.py`, `django.py`, each implementing
   `extract(path, text, dialect) -> ExtractionResult` (operations + diagnostics). The only
   layer that knows about file formats; rules never see format-specific detail.
@@ -108,17 +109,17 @@ statement or call.
 | kind | details | produced by |
 |---|---|---|
 | `create_table` | - | CREATE TABLE, `Schema::create`, `CreateModel` |
-| `add_column` | `type`, `not_null` bool, `has_default` bool, `default_volatile` bool | ADD COLUMN, builder column methods, `AddField` |
+| `add_column` | `type`, `not_null` bool, `has_default` bool, `default_volatile` bool, optional `fill` (`serial`, `identity`, `generated`: a per-row value that is not a DEFAULT expression) | ADD COLUMN, builder column methods, `AddField` |
 | `alter_column_type` | `new_type`, `old_type` (None when unknowable) | ALTER COLUMN TYPE, MODIFY/CHANGE, `->change()`, `AlterField` |
 | `set_not_null` | - | SET NOT NULL, `AlterField(null=False)`, `->nullable(false)->change()` |
 | `add_check_not_valid` | `column` guessed from `IS NOT NULL` body, else None | ADD CONSTRAINT CHECK ... NOT VALID |
 | `validate_constraint` | `constraint` | VALIDATE CONSTRAINT |
-| `drop_column` | - | DROP COLUMN, `dropColumn`, `RemoveField` |
+| `drop_column` | - | DROP COLUMN, `dropColumn`, `Schema::dropColumns`, `RemoveField` |
 | `drop_table` | - | DROP TABLE, `Schema::drop[IfExists]`, `DeleteModel` |
 | `rename_column` | `new_name` | RENAME COLUMN, CHANGE with new name, `renameColumn`, `RenameField` |
 | `rename_table` | `new_name` | RENAME TO, `Schema::rename`, `RenameModel` |
-| `create_index` | `unique` bool, `concurrent` bool | CREATE [UNIQUE] INDEX, `->index()`, `AddIndex`, `AddIndexConcurrently` |
-| `add_foreign_key` | `not_valid` bool | ADD CONSTRAINT FOREIGN KEY, `->foreign()`, `constrained()` |
+| `create_index` | `unique` bool, `concurrent` bool | CREATE [UNIQUE] INDEX, `->index()`, `AddIndex`, `AddIndexConcurrently`, `AddField` of a `ForeignKey` (unless `db_index=False`) or `OneToOneField` |
+| `add_foreign_key` | `not_valid` bool, `inline` bool (ADD COLUMN ... REFERENCES, and Django `AddField`, which compiles to it) | ADD CONSTRAINT FOREIGN KEY, ADD COLUMN ... REFERENCES, `->foreign()`, `constrained()`, `AddField` of a `ForeignKey` or `OneToOneField` (unless `db_constraint=False`) |
 | `add_unique_constraint` | `using_index` bool | ADD CONSTRAINT UNIQUE [USING INDEX], `AddConstraint(UniqueConstraint)` |
 | `drop_type` | - | DROP TYPE (Postgres) |
 | `redefine_enum` | - | MODIFY/CHANGE to ENUM(...) (MySQL), `->enum()->change()` |
@@ -181,8 +182,10 @@ Per-rule detection and suppression detail:
   safe-widening list (varchar(n) to larger varchar or text, numeric(p,s) to higher precision
   same scale, varbit widening) - everything else, including any change with unknown old type,
   rewrites under ACCESS EXCLUSIVE; (b) `add_column` with a default on `postgres_version < 11`
-  (whole-table rewrite; on 11+ a non-volatile default is metadata-only and must not fire, while
-  a volatile default such as `now()` still rewrites and fires); (c) `set_not_null`, which takes
+  (whole-table rewrite; on 11+ a non-volatile default, including a stable one such as `now()`,
+  is metadata-only and must not fire, while a volatile default such as `clock_timestamp()` still
+  rewrites and fires, as does any column with a `fill`: serial, identity, or STORED generated,
+  each computing a value per existing row); (c) `set_not_null`, which takes
   ACCESS EXCLUSIVE and scans the table - suppressed when `postgres_version >= 12` and an
   earlier op in the same file added and validated a `CHECK (col IS NOT NULL) NOT VALID`
   (Postgres then skips the scan). MySQL trigger: `alter_column_type` unless the change is
@@ -240,8 +243,12 @@ NULL columns, indexes, and foreign keys in one file is the normal, safe pattern.
 2. Discover files: CLI PATHS if given, else `paths` from config (neither: exit 2). Classify
    format by extension; unreadable files are exit-2 errors, not lint results.
 3. With `--diff-base`: resolve `git merge-base REF HEAD`, run `git diff --name-only
-   --diff-filter=ACMR` across that range, intersect with the discovered set. Any git failure
-   is exit 2 with git's own message; deleted files never appear.
+   --diff-filter=ACMR` from that commit to the working tree, add untracked files git does not
+   ignore (so a new migration is checked before it is staged; in CI the working tree is the
+   commit under test), and intersect with the discovered set by resolved path. Any git failure
+   is exit 2 with git's own message, plus a `fetch-depth` hint when a shallow clone has no merge
+   base; deleted files never appear. A REF starting with `-` is refused, and git always runs
+   without a shell.
 4. Extract each file to operations, allows, and MG000 diagnostics. Extraction never raises to
    the top: an internal sqlglot error on one statement becomes MG000 at that line and the rest
    of the file continues.

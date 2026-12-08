@@ -106,6 +106,8 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
             operations.append(Operation(kind=OpKind.rename_table, span=span, raw=raw))
         elif op_class == "AddField":
             details = _extract_add_field(op_node)
+            if details is None:
+                continue  # a many-to-many field creates a join table, not a column
             operations.append(
                 Operation(
                     kind=OpKind.add_column,
@@ -114,6 +116,7 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                     details=details,
                 )
             )
+            operations.extend(_relation_operations(op_node, span, raw))
         elif op_class == "RemoveField":
             operations.append(Operation(kind=OpKind.drop_column, span=span, raw=raw))
         elif op_class == "RenameField":
@@ -152,6 +155,8 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                     },
                 )
             )
+        elif op_class == "AlterUniqueTogether" and _clears_unique_together(op_node):
+            pass  # only drops the old constraints
         elif op_class == "AddConstraint" or op_class == "AlterUniqueTogether":
             operations.append(
                 Operation(
@@ -162,9 +167,9 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                 )
             )
         elif op_class == "RunSQL":
-            # Extract the SQL literal and route through SQL extractor
-            sql_literal = _extract_runsql_literal(op_node)
-            if sql_literal is None:
+            # Route each SQL literal through the SQL extractor, numbered from its own line.
+            literals = _runsql_literals(op_node)
+            if literals is None:
                 diagnostics.append(
                     mg000.diagnostic(
                         span,
@@ -174,9 +179,10 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                     )
                 )
             else:
-                result = extract_sql(path, sql_literal, dialect)
-                operations.extend(result.operations)
-                diagnostics.extend(result.diagnostics)
+                for sql_literal, first_line in literals:
+                    result = extract_sql(path, sql_literal, dialect, first_line=first_line)
+                    operations.extend(result.operations)
+                    diagnostics.extend(result.diagnostics)
         # RunPython is ignored by design
         if op_class != "RunSQL":
             table, column = _names(op_class, op_node, app_label)
@@ -189,6 +195,15 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
         statement_count=len(operations),
     )
 
+
+# Fields whose AddField creates a join table rather than a column on the model's table.
+NO_COLUMN_FIELDS = frozenset({"ManyToManyField"})
+# Fields whose values the database computes, so existing rows never lack one.
+COMPUTED_FIELDS = frozenset({"GeneratedField"})
+# Fields that reference another model. On Postgres Django adds them as
+# `ADD COLUMN ... REFERENCES ...`, validated against every existing row, then builds a
+# plain (blocking) index on the column, or an inline UNIQUE for a one-to-one.
+RELATION_FIELDS = frozenset({"ForeignKey", "OneToOneField"})
 
 # Where each operation keeps its model and field name: (keyword, position).
 _MODEL_ARG: dict[str, tuple[str, int]] = {
@@ -265,46 +280,169 @@ def _get_call_name(func: ast.expr) -> str | None:
     return None
 
 
-def _extract_add_field(op_node: ast.Call) -> dict[str, Any]:
-    """Extract details from an AddField operation."""
+def _extract_add_field(op_node: ast.Call) -> dict[str, Any] | None:
+    """Column details for an AddField, or None when the field adds no column.
+
+    Django fields are NOT NULL unless `null=True`. A `default=` is evaluated once in
+    Python and written into the ALTER as a constant (then dropped again), so it is
+    never volatile in the database; only a `db_default=` built from a volatile
+    database function such as `RandomUUID()` is evaluated per row.
+    """
     details: dict[str, Any] = {
         "type": None,
-        "not_null": False,
+        "not_null": True,
         "has_default": False,
         "default_volatile": False,
     }
 
-    for keyword in op_node.keywords:
-        if keyword.arg == "field" and isinstance(keyword.value, ast.Call):
-            field_class = _get_call_name(keyword.value.func)
-            details["type"] = field_class or None
+    field = _field_call(op_node)
+    if field is None:
+        # A field built elsewhere (a variable, a helper) cannot be read: no guess.
+        details["not_null"] = False
+        return details
+    field_class = _get_call_name(field.func)
+    if field_class in NO_COLUMN_FIELDS:
+        return None
+    details["type"] = field_class or None
+    if field_class in COMPUTED_FIELDS:
+        details["not_null"] = False
+        if _keyword_is_true(field, "db_persist"):
+            # A persisted GeneratedField is GENERATED ALWAYS AS (...) STORED, which
+            # computes a value for every existing row and rewrites the table.
+            details.update(has_default=True, default_volatile=True, fill="generated")
+        return details
 
-            # Check for null=False (not null)
-            for field_kw in keyword.value.keywords:
-                if field_kw.arg == "null" and isinstance(field_kw.value, ast.Constant):
-                    details["not_null"] = field_kw.value.value is False
-
-                # Check for default
-                if field_kw.arg == "default":
-                    details["has_default"] = True
-                    details["default_volatile"] = _is_volatile_default(field_kw.value)
+    for field_kw in field.keywords:
+        if field_kw.arg == "null":
+            # Anything but a literal False may be True at runtime: assume nullable.
+            details["not_null"] = (
+                isinstance(field_kw.value, ast.Constant) and field_kw.value.value is False
+            )
+        elif field_kw.arg == "default":
+            details["has_default"] = True
+        elif field_kw.arg == "db_default":
+            details["has_default"] = True
+            details["default_volatile"] = _is_volatile_db_default(field_kw.value)
 
     return details
 
 
-def _is_volatile_default(node: ast.expr) -> bool:
-    """Check if a default value is volatile (contains function calls)."""
-    return isinstance(node, (ast.Call, ast.Subscript))
+def _clears_unique_together(op_node: ast.Call) -> bool:
+    """True for `unique_together=set()` (or an empty literal, or None), which adds nothing."""
+    value: ast.expr | None = op_node.args[1] if len(op_node.args) > 1 else None
+    for keyword in op_node.keywords:
+        if keyword.arg == "unique_together":
+            value = keyword.value
+    if isinstance(value, ast.Constant):
+        return value.value is None
+    if isinstance(value, (ast.Set, ast.Dict, ast.List, ast.Tuple)):
+        return not (value.elts if not isinstance(value, ast.Dict) else value.keys)
+    return (
+        isinstance(value, ast.Call)
+        and _get_call_name(value.func) == "set"
+        and not value.args
+        and not value.keywords
+    )
 
 
-def _extract_runsql_literal(op_node: ast.Call) -> str | None:
-    """Extract SQL literal from a RunSQL operation."""
-    # RunSQL(sql, ...) - first positional argument is the SQL
-    if op_node.args:
-        first_arg = op_node.args[0]
-        if isinstance(first_arg, ast.Constant) and isinstance(first_arg.value, str):
-            return first_arg.value
+def _relation_operations(op_node: ast.Call, span: SourceSpan, raw: str) -> list[Operation]:
+    """The foreign key and index Django adds with a ForeignKey or OneToOneField.
+
+    `db_constraint=False` leaves out the constraint and `db_index=False` the index of a
+    ForeignKey; a one-to-one (or `unique=True`) column always gets a unique index. Only a
+    literal False turns a part off, so a value computed at runtime errs toward a finding.
+    """
+    field = _field_call(op_node)
+    if field is None or _get_call_name(field.func) not in RELATION_FIELDS:
+        return []
+    operations: list[Operation] = []
+    if not _keyword_is_false(field, "db_constraint"):
+        operations.append(
+            Operation(
+                kind=OpKind.add_foreign_key,
+                span=span,
+                raw=raw,
+                details={"not_valid": False, "inline": True},
+            )
+        )
+    unique = _get_call_name(field.func) == "OneToOneField" or _keyword_is_true(field, "unique")
+    if unique or not _keyword_is_false(field, "db_index"):
+        operations.append(
+            Operation(
+                kind=OpKind.create_index,
+                span=span,
+                raw=raw,
+                details={"unique": unique, "concurrent": False},
+            )
+        )
+    return operations
+
+
+def _keyword_is_false(call: ast.Call, name: str) -> bool:
+    """True only when `name=` is passed as a literal False."""
+    return any(
+        keyword.arg == name
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is False
+        for keyword in call.keywords
+    )
+
+
+def _keyword_is_true(call: ast.Call, name: str) -> bool:
+    """True when `name=` is passed as anything but a literal False or None."""
+    for keyword in call.keywords:
+        if keyword.arg == name:
+            value = keyword.value
+            return not (isinstance(value, ast.Constant) and value.value in (False, None))
+    return False
+
+
+def _field_call(op_node: ast.Call) -> ast.Call | None:
+    """The `field=` argument of AddField (keyword or third positional) when it is a call."""
+    for keyword in op_node.keywords:
+        if keyword.arg == "field":
+            return keyword.value if isinstance(keyword.value, ast.Call) else None
+    if len(op_node.args) > 2 and isinstance(op_node.args[2], ast.Call):
+        return op_node.args[2]
     return None
+
+
+# Database functions whose db_default is evaluated once per statement. On Postgres
+# Django compiles Now() to STATEMENT_TIMESTAMP() and the contrib TransactionNow() to
+# CURRENT_TIMESTAMP; both are STABLE, so on 11+ ADD COLUMN stores the value once
+# instead of rewriting the table, exactly as the SQL extractor reads DEFAULT now().
+STABLE_DB_DEFAULT_CALLS = frozenset({"Value", "Now", "TransactionNow"})
+
+
+def _is_volatile_db_default(node: ast.expr) -> bool:
+    """A db_default evaluated per row: any expression call not known to be stable.
+
+    `Value(...)` is a constant and `Now()` / `TransactionNow()` are stable current-time
+    functions. Every other call, such as `RandomUUID()`, is treated as volatile so an
+    unrecognized function errs toward a finding.
+    """
+    return isinstance(node, ast.Call) and _get_call_name(node.func) not in STABLE_DB_DEFAULT_CALLS
+
+
+def _runsql_literals(op_node: ast.Call) -> list[tuple[str, int]] | None:
+    """The SQL of a RunSQL as (text, first file line) pairs, or None if any part is dynamic.
+
+    `sql` may be positional or a keyword, a string, or a list or tuple of strings. A
+    statement with parameters (an `(sql, params)` pair) or any non-literal is not analyzable.
+    """
+    sql_node: ast.expr | None = op_node.args[0] if op_node.args else None
+    for keyword in op_node.keywords:
+        if keyword.arg == "sql":
+            sql_node = keyword.value
+    if sql_node is None:
+        return None
+    parts = sql_node.elts if isinstance(sql_node, (ast.List, ast.Tuple)) else [sql_node]
+    literals: list[tuple[str, int]] = []
+    for part in parts:
+        if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+            return None
+        literals.append((part.value, part.lineno))
+    return literals or None
 
 
 def _get_atomic_setting(migration_class: ast.ClassDef, text: str) -> bool | None:
