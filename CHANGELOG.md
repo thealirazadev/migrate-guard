@@ -22,6 +22,7 @@
 - `--diff-base REF` lints only migration files changed since the merge base with REF.
 - Laravel `DB::statement` SQL, column adds, `->change()` and foreign keys are checked.
 - Django `RunSQL` statements are checked at their file lines.
+- A composite GitHub Action (`action.yml`) runs `check` with PR-aware diff-base defaults.
 
 ### Fixed
 - Inline allow comments, config `[[allow]]` entries and the `ignore` list are applied; before,

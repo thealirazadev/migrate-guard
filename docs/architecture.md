@@ -1,8 +1,8 @@
 # Architecture - migrate-guard
 
-Status: the flow below is the full design. Only the composite GitHub Action (`action.yml`) is
-not built yet; everything else described here is, including the JSON and GitHub reporters
-(`--format`), `--fail-on` and diff-base mode (`--diff-base`).
+Status: the flow below is the full design and is built, including the JSON and GitHub reporters
+(`--format`), `--fail-on`, diff-base mode (`--diff-base`) and the composite GitHub Action
+(`action.yml`).
 
 ## App flow
 

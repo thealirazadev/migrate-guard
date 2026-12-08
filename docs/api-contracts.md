@@ -261,7 +261,8 @@ pass the step. Annotations appear inline because the default format is `github`.
 On a pull request with `diff-base: auto`, only the PR's migration changes are linted. The
 action fetches the base branch and deepens the default one-commit `actions/checkout` clone
 until the merge base exists (50, 200, then 1000 more commits, then the full history), so no
-`fetch-depth` setting is needed. For any other ref, fetch it yourself before the step.
+`fetch-depth` setting is needed. The base branch and the checked-out commit are each deepened
+by their own fetch, so this also works when no remote branch contains the checked-out commit. For any other ref, fetch it yourself before the step.
 
 Inputs reach the shell only as environment variables, never as `${{ }}` expansions inside a
 script, so a path or ref cannot inject commands. Runs on Linux and macOS runners.
