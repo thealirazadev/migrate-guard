@@ -52,3 +52,4 @@
 - A Laravel `Schema::table` closure written as an arrow function (`fn ($table) => ...`) is
   checked. Before, its drop or column change was missed, and the next closure in the file was
   read in its place and reported a second time under the wrong table.
+- Laravel `Schema::dropColumns('table', [...])` is reported under MG004 for every column.

@@ -1,9 +1,9 @@
-"""`Schema::table` with an arrow function.
+"""`Schema::table` with an arrow function, and `Schema::dropColumns`.
 
 The closure was found by searching for the next `{` after `Schema::table(`. An arrow
 function has none, so its drop was missed, and the search ran on into the next
 closure in the file, whose columns were then reported a second time under the wrong
-table.
+table. `Schema::dropColumns` drops columns without a closure at all.
 """
 
 from __future__ import annotations
@@ -65,3 +65,16 @@ def test_a_column_added_in_an_arrow_function_is_checked() -> None:
     ]
     assert result.operations[0].details["not_null"] is True
     assert [f.code for f in check_file(result, Config(dialect="postgres"))] == ["MG003"]
+
+
+def test_schema_drop_columns_reports_every_column() -> None:
+    text = wrap(
+        "        Schema::dropColumns('users', ['legacy', 'old_flag']);\n"
+        "        Schema::dropColumns('posts', 'draft');\n"
+    )
+
+    assert ops(text) == [
+        (OpKind.drop_column, "users", "legacy", 6),
+        (OpKind.drop_column, "users", "old_flag", 6),
+        (OpKind.drop_column, "posts", "draft", 7),
+    ]

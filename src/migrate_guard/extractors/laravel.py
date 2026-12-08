@@ -32,6 +32,7 @@ SCHEMA_DROP = re.compile(_SCHEMA + r"(drop|dropIfExists)\s*\(", re.IGNORECASE)
 SCHEMA_TABLE = re.compile(_SCHEMA + r"table\s*\(", re.IGNORECASE)
 SCHEMA_CREATE = re.compile(_SCHEMA + r"create\s*\(", re.IGNORECASE)
 SCHEMA_RENAME = re.compile(_SCHEMA + r"rename\s*\(", re.IGNORECASE)
+SCHEMA_DROP_COLUMNS = re.compile(_SCHEMA + r"dropColumns\s*\(", re.IGNORECASE)
 DB_STATEMENT = re.compile(r"DB::(statement|unprepared)\s*\(", re.IGNORECASE)
 # Column-level operations inside Schema::table closures
 DROP_COLUMN = re.compile(r"->\s*dropColumn\s*\(", re.IGNORECASE)
@@ -257,6 +258,29 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
         statements += 1
         table, new_name = _names(source.arguments(match.end(), limit=2), 2)
         found.append(table_operation(match.start(), OpKind.rename_table, table, new_name=new_name))
+
+    for match in SCHEMA_DROP_COLUMNS.finditer(masked):
+        # Schema::dropColumns('users', ['a', 'b']) drops columns with no closure at all.
+        statements += 1
+        first = source.arguments(match.end(), limit=1)[0]
+        (table,) = _names([first], 1)
+        after = source.skip_space(first.end) if first is not None else -1
+        columns = None
+        if after != -1 and source.char(after) == ",":
+            columns = source.string_list(after + 1)
+        for column in columns or [None]:
+            found.append(
+                (
+                    match.start(),
+                    Operation(
+                        kind=OpKind.drop_column,
+                        span=span_at(match.start()),
+                        raw=source.raw_line(match.start()),
+                        table=table,
+                        column=column,
+                    ),
+                )
+            )
 
     for match in SCHEMA_TABLE.finditer(masked):
         statements += 1
