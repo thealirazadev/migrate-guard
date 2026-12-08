@@ -12,6 +12,8 @@ consequence: the table is unavailable for the duration.
 (c) SET NOT NULL takes ACCESS EXCLUSIVE and scans the table to prove no NULL
     exists. Postgres 12 skips that scan when an already-validated
     CHECK (col IS NOT NULL) proves it, so the same-file sequence is exempt.
+(d) ADD CONSTRAINT ... CHECK without NOT VALID takes ACCESS EXCLUSIVE and scans
+    the table to prove every row passes, the same lock and scan as (c).
 
 MySQL copies the table for almost every type change; only widening a VARCHAR
 inside the same length-prefix class is done in place.
@@ -46,7 +48,7 @@ class MG001:
     explanation = """MG001 fires on an ALTER TABLE that rewrites the table or scans it
 while holding a lock that blocks reads and writes.
 
-Postgres, three forms:
+Postgres, four forms:
 
 1. ALTER COLUMN ... TYPE. Changing a column's type rewrites every row under ACCESS
    EXCLUSIVE, which blocks even SELECT. Postgres skips the rewrite only for a few
@@ -76,6 +78,15 @@ Postgres, three forms:
     ALTER TABLE users VALIDATE CONSTRAINT users_email_nn;
     ALTER TABLE users ALTER COLUMN email SET NOT NULL;
 
+4. ADD CONSTRAINT ... CHECK without NOT VALID (Django AddConstraint with a
+   CheckConstraint compiles to it). It takes ACCESS EXCLUSIVE and scans every row
+   to prove the check holds. Add it NOT VALID, which only checks new and changed
+   rows, and VALIDATE CONSTRAINT it in a later migration under SHARE UPDATE
+   EXCLUSIVE, which lets reads and writes through:
+
+    ALTER TABLE orders ADD CONSTRAINT orders_total_positive CHECK (total > 0) NOT VALID;
+    ALTER TABLE orders VALIDATE CONSTRAINT orders_total_positive;
+
 MySQL: MODIFY and CHANGE copy the whole table under a metadata lock for nearly every
 type change. Widening a VARCHAR without crossing its length-prefix boundary is done
 in place; everything else should go through a new column, a batched backfill, and a
@@ -101,7 +112,24 @@ Suppress one occurrence with an inline allow carrying a reason:
             return self._added_default(op, config)
         if op.kind is OpKind.set_not_null:
             return self._not_null(op, file_ops, index, config)
+        if op.kind is OpKind.add_check_constraint:
+            return self._validated_check(op)
         return None
+
+    def _validated_check(self, op: Operation) -> Finding:
+        table = _table(op)
+        name = op.details.get("constraint") or "<name>"
+        return _finding(
+            self,
+            op,
+            f"Adding a CHECK constraint to {table} without NOT VALID takes ACCESS EXCLUSIVE "
+            "and scans every existing row, blocking reads and writes while it runs.",
+            (
+                "Add the constraint with NOT VALID now, then run ALTER TABLE "
+                f"{table} VALIDATE CONSTRAINT {name}; in a later migration, which takes only "
+                "SHARE UPDATE EXCLUSIVE."
+            ),
+        )
 
     def _type_change(self, op: Operation, config: Config) -> Finding | None:
         old_type = op.details.get("old_type")
@@ -222,10 +250,12 @@ def _check_validated(op: Operation, file_ops: Sequence[Operation], index: int) -
     table = _key(op.table)
     column = _key(op.column)
     for position, earlier in enumerate(file_ops[:index]):
-        if earlier.kind is not OpKind.add_check_not_valid:
+        if earlier.kind not in (OpKind.add_check_not_valid, OpKind.add_check_constraint):
             continue
         if _key(earlier.table) != table or _key(earlier.column) != column:
             continue
+        if earlier.kind is OpKind.add_check_constraint:
+            return True  # validated as it was added (and reported on its own)
         name = _key(earlier.details.get("constraint"))
         for later in file_ops[position + 1 : index]:
             if later.kind is not OpKind.validate_constraint or _key(later.table) != table:

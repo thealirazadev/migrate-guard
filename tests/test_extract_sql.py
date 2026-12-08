@@ -233,7 +233,10 @@ def test_a_check_that_is_not_a_null_test_has_no_column() -> None:
 
 
 def test_a_valid_check_is_not_the_not_valid_form() -> None:
-    assert one("ALTER TABLE users ADD CONSTRAINT ck CHECK (age > 0)").kind is OpKind.other_ddl
+    op = one("ALTER TABLE users ADD CONSTRAINT ck CHECK (age > 0)")
+
+    assert op.kind is OpKind.add_check_constraint
+    assert op.details == {"constraint": "ck"}
 
 
 @pytest.mark.parametrize("statement", ["ALTER TABLE users VALIDATE CONSTRAINT users_email_nn"])

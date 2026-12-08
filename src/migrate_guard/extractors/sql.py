@@ -43,6 +43,13 @@ CONSTRAINT_USING_INDEX = re.compile(
     r"(?:\s+(?:NOT\s+)?DEFERRABLE)?(?:\s+INITIALLY\s+(?:DEFERRED|IMMEDIATE))?\s*$",
     re.IGNORECASE,
 )
+# `ADD CHECK (...) [NOT VALID]` without a constraint name, which sqlglot keeps as a raw
+# command. The tail is whitespace-collapsed and one statement long, so `.*` stays bounded.
+UNNAMED_CHECK = re.compile(
+    rf"^TABLE\s+(?:ONLY\s+)?(?P<table>{IDENTIFIER})"
+    r"\s+ADD\s+CHECK\s*(?P<body>\(.*\))(?P<not_valid>\s+NOT\s+VALID)?\s*$",
+    re.IGNORECASE,
+)
 ALTER_TABLE_TAIL = re.compile(r"^TABLE\s", re.IGNORECASE)
 # The head of an ALTER TABLE, so a statement sqlglot cannot parse whole can be split
 # into its comma-separated actions and each action parsed as its own ALTER TABLE.
@@ -361,6 +368,19 @@ def _command(expression: exp.Command, span: SourceSpan, raw: str) -> list[Operat
             )
         ]
 
+    match = UNNAMED_CHECK.match(tail)
+    if match:
+        return [
+            _check_operation(
+                span,
+                raw,
+                _identifier(match["table"]),
+                None,
+                _not_null_column(_parse_condition(match["body"])),
+                bool(match["not_valid"]),
+            )
+        ]
+
     match = CONSTRAINT_USING_INDEX.match(tail)
     if match:
         return [
@@ -607,21 +627,39 @@ def _constraint_operation(
             table=table,
             details={"using_index": False, "primary_key": isinstance(node, exp.PrimaryKey)},
         )
-    if isinstance(node, exp.CheckColumnConstraint) and not_valid:
-        return Operation(
-            kind=OpKind.add_check_not_valid,
-            span=span,
-            raw=raw,
-            table=table,
-            column=_not_null_column(node),
-            details={"constraint": name},
-        )
+    if isinstance(node, exp.CheckColumnConstraint):
+        return _check_operation(span, raw, table, name, _not_null_column(node.this), not_valid)
     return _other(span, raw, "ALTER TABLE ADD CONSTRAINT", table)
 
 
-def _not_null_column(node: exp.CheckColumnConstraint) -> str | None:
+def _check_operation(
+    span: SourceSpan,
+    raw: str,
+    table: str | None,
+    name: str | None,
+    column: str | None,
+    not_valid: bool,
+) -> Operation:
+    """A CHECK added NOT VALID (no scan), or validated at once (scan under the lock)."""
+    return Operation(
+        kind=OpKind.add_check_not_valid if not_valid else OpKind.add_check_constraint,
+        span=span,
+        raw=raw,
+        table=table,
+        column=column,
+        details={"constraint": name},
+    )
+
+
+def _parse_condition(text: str) -> exp.Expression | None:
+    try:
+        return sqlglot.parse_one(text, error_level=sqlglot.ErrorLevel.RAISE)
+    except (SqlglotError, RecursionError):
+        return None
+
+
+def _not_null_column(body: exp.Expression | None) -> str | None:
     """The column of a CHECK (col IS NOT NULL) body, or None for any other check."""
-    body = node.this
     if isinstance(body, exp.Paren):
         body = body.this
     if (

@@ -157,6 +157,16 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
             )
         elif op_class == "AlterUniqueTogether" and _clears_unique_together(op_node):
             pass  # only drops the old constraints
+        elif op_class == "AddConstraint" and _constraint_class(op_node) == "CheckConstraint":
+            # Django adds a check constraint validated at once: ACCESS EXCLUSIVE plus a scan.
+            operations.append(
+                Operation(
+                    kind=OpKind.add_check_constraint,
+                    span=span,
+                    raw=raw,
+                    details={"constraint": _constraint_name(op_node)},
+                )
+            )
         elif op_class == "AddConstraint" or op_class == "AlterUniqueTogether":
             operations.append(
                 Operation(
@@ -376,6 +386,29 @@ def _relation_operations(op_node: ast.Call, span: SourceSpan, raw: str) -> list[
             )
         )
     return operations
+
+
+def _constraint_call(op_node: ast.Call) -> ast.Call | None:
+    """The `constraint=` argument of an AddConstraint, when it is written as a call."""
+    value = next((kw.value for kw in op_node.keywords if kw.arg == "constraint"), None)
+    if value is None and len(op_node.args) >= 2:
+        value = op_node.args[1]
+    return value if isinstance(value, ast.Call) else None
+
+
+def _constraint_class(op_node: ast.Call) -> str | None:
+    call = _constraint_call(op_node)
+    return _get_call_name(call.func) if call is not None else None
+
+
+def _constraint_name(op_node: ast.Call) -> str | None:
+    call = _constraint_call(op_node)
+    if call is None:
+        return None
+    for keyword in call.keywords:
+        if keyword.arg == "name" and isinstance(keyword.value, ast.Constant):
+            return keyword.value.value if isinstance(keyword.value.value, str) else None
+    return None
 
 
 def _keyword_is_false(call: ast.Call, name: str) -> bool:

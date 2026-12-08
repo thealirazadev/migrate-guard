@@ -21,6 +21,7 @@ class OpKind(StrEnum):
     alter_column_type = "alter_column_type"
     set_not_null = "set_not_null"
     add_check_not_valid = "add_check_not_valid"
+    add_check_constraint = "add_check_constraint"
     validate_constraint = "validate_constraint"
     drop_column = "drop_column"
     drop_table = "drop_table"

@@ -111,7 +111,8 @@ statement or call.
 | `add_column` | `type`, `not_null` bool, `has_default` bool, `default_volatile` bool, optional `fill` (`serial`, `identity`, `generated`: a per-row value that is not a DEFAULT expression) | ADD COLUMN, builder column methods, `AddField` |
 | `alter_column_type` | `new_type`, `old_type` (None when unknowable) | ALTER COLUMN TYPE, MODIFY/CHANGE, `->change()`, `AlterField` |
 | `set_not_null` | - | SET NOT NULL, `AlterField(null=False)`, `->nullable(false)->change()` |
-| `add_check_not_valid` | `column` guessed from `IS NOT NULL` body, else None | ADD CONSTRAINT CHECK ... NOT VALID |
+| `add_check_not_valid` | `constraint`; `column` guessed from `IS NOT NULL` body, else None | ADD [CONSTRAINT] CHECK ... NOT VALID |
+| `add_check_constraint` | `constraint`; `column` as above | ADD [CONSTRAINT] CHECK without NOT VALID, `AddConstraint(CheckConstraint)` |
 | `validate_constraint` | `constraint` | VALIDATE CONSTRAINT |
 | `drop_column` | - | DROP COLUMN, `dropColumn`, `Schema::dropColumns`, `RemoveField` |
 | `drop_table` | - | DROP TABLE, `Schema::drop[IfExists]`, `DeleteModel` |
@@ -119,7 +120,7 @@ statement or call.
 | `rename_table` | `new_name` | RENAME TO, `Schema::rename`, `RenameModel` |
 | `create_index` | `unique` bool, `concurrent` bool | CREATE [UNIQUE] INDEX, `->index()`, `AddIndex`, `AddIndexConcurrently`, `AddField` of a `ForeignKey` (unless `db_index=False`) or `OneToOneField` |
 | `add_foreign_key` | `not_valid` bool, `inline` bool (ADD COLUMN ... REFERENCES, and Django `AddField`, which compiles to it) | ADD CONSTRAINT FOREIGN KEY, ADD COLUMN ... REFERENCES, `->foreign()`, `constrained()`, `AddField` of a `ForeignKey` or `OneToOneField` (unless `db_constraint=False`) |
-| `add_unique_constraint` | `using_index` bool, `primary_key` bool | ADD CONSTRAINT UNIQUE [USING INDEX], ADD [CONSTRAINT] PRIMARY KEY [USING INDEX], `->primary()` in `Schema::table`, `AddConstraint(UniqueConstraint)` |
+| `add_unique_constraint` | `using_index` bool, `primary_key` bool | ADD CONSTRAINT UNIQUE [USING INDEX], ADD [CONSTRAINT] PRIMARY KEY [USING INDEX], `->primary()` in `Schema::table`, `AddConstraint` with any constraint but a `CheckConstraint` |
 | `drop_type` | - | DROP TYPE (Postgres) |
 | `redefine_enum` | - | MODIFY/CHANGE to ENUM(...) (MySQL), `->enum()->change()` |
 | `dml` | `verb` (`insert`/`update`/`delete`) | raw DML statements |
@@ -186,8 +187,10 @@ Per-rule detection and suppression detail:
   rewrites and fires, as does any column with a `fill`: serial, identity, or STORED generated,
   each computing a value per existing row); (c) `set_not_null`, which takes
   ACCESS EXCLUSIVE and scans the table - suppressed when `postgres_version >= 12` and an
-  earlier op in the same file added and validated a `CHECK (col IS NOT NULL) NOT VALID`
-  (Postgres then skips the scan). MySQL trigger: `alter_column_type` unless the change is
+  earlier op in the same file added and validated a `CHECK (col IS NOT NULL) NOT VALID`, or
+  added that check without NOT VALID (Postgres then skips the scan); (d) `add_check_constraint`,
+  a CHECK added without NOT VALID, which takes ACCESS EXCLUSIVE and scans every row - safe:
+  add it `NOT VALID`, then `VALIDATE CONSTRAINT` in a later migration. MySQL trigger: `alter_column_type` unless the change is
   varchar widening within the same length-byte class; all other type changes copy the table.
 - **MG002** (non-concurrent index, Postgres). `create_index` with `concurrent = False`. A plain
   CREATE INDEX takes SHARE, blocking all writes for the build. Safe alternative:

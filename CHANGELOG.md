@@ -63,3 +63,8 @@
   constraint. `... PRIMARY KEY USING INDEX` and an unnamed `ADD UNIQUE USING INDEX` are
   recognized as the safe form instead of being reported as MG000. A migration that adds a
   primary key to an existing table without an allow now fails the check.
+- `ADD CONSTRAINT ... CHECK` (and `ADD CHECK`) without `NOT VALID` on an existing table is
+  reported under MG001: it takes ACCESS EXCLUSIVE and scans every row. Django
+  `AddConstraint` with a `CheckConstraint`, which compiles to the same statement, is reported
+  there too instead of under MG007 with UNIQUE wording. An unnamed `ADD CHECK (...) NOT VALID`
+  is recognized as safe instead of being reported as MG000.
