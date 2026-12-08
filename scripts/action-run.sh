@@ -58,15 +58,27 @@ prepare_diff_base() {
   if ! git rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then
     fetch --depth="${DEEPEN_STEPS[0]}" origin "$refspec" || return 0
   fi
-  local step
+  # Each side is deepened by its own fetch, to an absolute depth one step past the commits
+  # already here. A relative --deepen only moves the shallow boundaries the server can reach
+  # from one of its refs, so a HEAD that no remote branch contains stayed one commit deep and
+  # every round ended in the full-history fallback. Asking for HEAD's commit by id with
+  # --depth deepens it either way. Counting every visible commit overshoots on merges, which
+  # only fetches a little more; it never asks for less than is already here.
+  local step head
+  head=$(git rev-parse --verify --quiet HEAD) || return 0
   for step in "${DEEPEN_STEPS[@]}"; do
     has_merge_base "$ref" && return 0
     [[ $(git rev-parse --is-shallow-repository) == true ]] || return 0
-    fetch --deepen="$step" origin "$refspec" "$(git rev-parse HEAD)" || return 0
+    fetch --depth="$(($(commit_count "$ref") + step))" origin "$refspec" || return 0
+    fetch --depth="$(($(commit_count "$head") + step))" origin "$head" || return 0
   done
   if ! has_merge_base "$ref" && [[ $(git rev-parse --is-shallow-repository) == true ]]; then
     fetch --unshallow origin "$refspec" || return 0
   fi
+}
+
+commit_count() {
+  git rev-list --count "$1" 2>/dev/null || echo 0
 }
 
 has_merge_base() {

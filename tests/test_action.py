@@ -190,6 +190,28 @@ def test_auto_diff_base_fetches_just_enough_history(tmp_path: Path) -> None:
     assert git(work, "rev-parse", "--is-shallow-repository") == "true", fetch_report(work, trace)
 
 
+def test_auto_diff_base_deepens_a_head_that_no_remote_branch_contains(tmp_path: Path) -> None:
+    """Relative deepening only moves shallow boundaries the server can reach from its own refs.
+
+    A checkout whose commit is on no remote branch (here the branch was deleted after the
+    clone) kept HEAD one commit deep through every round and fell back to the full history,
+    which is what the CI runner's git did for the test above. Each side is deepened by its own
+    fetch, so HEAD's history grows whether or not a remote ref contains it.
+    """
+    work = pull_request_checkout(tmp_path, base_commits=200, main_ahead=80)
+    git(tmp_path / "origin.git", "update-ref", "-d", "refs/heads/feature")
+    trace = tmp_path / "git-trace.txt"
+
+    code, args = run_action(
+        work, tmp_path, MG_DIFF_BASE="auto", GITHUB_BASE_REF="main", GIT_TRACE=str(trace)
+    )
+
+    assert code == 0
+    assert args == ["check", "--diff-base", "origin/main", "--"]
+    assert git(work, "merge-base", "origin/main", "HEAD")
+    assert git(work, "rev-parse", "--is-shallow-repository") == "true", fetch_report(work, trace)
+
+
 def fetch_report(work: Path, trace: Path) -> str:
     """What the run script fetched, so a history-depth failure shows its own cause."""
     commands = [
