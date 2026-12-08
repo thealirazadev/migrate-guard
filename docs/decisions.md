@@ -29,6 +29,13 @@ tables before any rule runs. A table created in the same migration has no rows a
 nothing done to it can lock or rewrite anything that matters. Putting this in one place removes
 the largest class of false positives and keeps each rule module focused on its own semantics.
 
+Tables are compared by schema and name. Comparing bare names let `CREATE TABLE archive.orders`
+exempt every later `ALTER TABLE public.orders` in the file, silencing findings on a live table.
+An unqualified name means the default schema: `public` on Postgres, which is where it lands
+unless a migration changes `search_path`. MySQL has no default to assume (it is whatever
+database the connection uses), so an unqualified name there matches only an unqualified one;
+when unsure, the exemption errs toward reporting.
+
 ## 4. Statements are split on sqlglot tokens, not on `;`
 
 The SQL extractor tokenizes the file once and groups tokens between semicolon tokens. Each token

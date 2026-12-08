@@ -52,6 +52,9 @@ class Operation:
     table: str | None = None
     column: str | None = None
     details: dict[str, Any] = field(default_factory=dict)
+    # The schema `table` was qualified with, or None when it was not qualified (the
+    # default schema). Only the new-table exemption reads it; messages keep `table`.
+    schema: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

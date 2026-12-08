@@ -68,3 +68,7 @@
   `AddConstraint` with a `CheckConstraint`, which compiles to the same statement, is reported
   there too instead of under MG007 with UNIQUE wording. An unnamed `ADD CHECK (...) NOT VALID`
   is recognized as safe instead of being reported as MG000.
+- The new-table exemption compares schema-qualified names: `CREATE TABLE archive.orders` no
+  longer silences findings on `public.orders` (or on an unqualified `orders`, which is
+  `public.orders` on Postgres). On MySQL an unqualified name and a `db.table` name are not
+  assumed to be the same table, so such a pair is now reported instead of exempted.

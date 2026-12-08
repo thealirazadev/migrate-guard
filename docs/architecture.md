@@ -102,6 +102,7 @@ statement or call.
 | details | dict | kind-specific keys, listed per kind below |
 | span | SourceSpan | |
 | raw | str | statement or call excerpt, single line, capped at 200 chars |
+| schema | str \| None | the schema `table` was qualified with (SQL `archive.orders`, Laravel `'archive.orders'`), None when unqualified; read only by the new-table exemption |
 
 `OpKind` values and their `details` keys:
 
@@ -234,7 +235,11 @@ Per-rule detection and suppression detail:
 ### New-table exemption (engine-wide)
 
 Before rules run, the engine collects every table with a `create_table` op in the current file;
-any operation targeting one of those tables is exempt from every rule. A table created in this
+any operation targeting one of those tables is exempt from every rule. Tables match by schema
+and name: `CREATE TABLE archive.orders` does not exempt `ALTER TABLE public.orders`. An
+unqualified name is in the default schema, `public` on Postgres (`orders` and `public.orders`
+match). MySQL has no fixed default schema, so there an unqualified name matches only an
+unqualified name. A table created in this
 migration has no rows and no traffic, so nothing can lock or rewrite anything that matters.
 This single check kills the largest class of false positives: building a new table with NOT
 NULL columns, indexes, and foreign keys in one file is the normal, safe pattern.

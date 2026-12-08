@@ -244,6 +244,7 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
             raw=source.raw_line(offset),
             table=table,
             details=dict(details),
+            schema=_schema_of(table),
         )
 
     for match in SCHEMA_DROP.finditer(masked):
@@ -280,6 +281,7 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                         raw=source.raw_line(match.start()),
                         table=table,
                         column=column,
+                        schema=_schema_of(table),
                     ),
                 )
             )
@@ -337,6 +339,14 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
     )
 
 
+def _schema_of(table: str | None) -> str | None:
+    """`archive` for `Schema::table('archive.orders', ...)`: Laravel reads the part before
+    the last dot as the schema, so the table name is kept as written."""
+    if table is None or "." not in table:
+        return None
+    return table.rsplit(".", 1)[0] or None
+
+
 def _closure_operations(
     source: _Source,
     start: int,
@@ -365,6 +375,7 @@ def _closure_operations(
                     table=table,
                     column=column,
                     details=dict(details),
+                    schema=_schema_of(table),
                 ),
             )
         )

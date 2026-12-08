@@ -17,6 +17,7 @@ MG000, because silence would read as a clean bill of health.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
 import sqlglot
@@ -199,19 +200,26 @@ def _split(text: str, dialect: str, first_line: int = 1) -> list[tuple[str, int]
 
 
 def _operations(expression: exp.Expression, span: SourceSpan, raw: str) -> list[Operation]:
-    if isinstance(expression, exp.Create):
-        return _create(expression, span, raw)
     if isinstance(expression, exp.Drop):
         return _drop(expression, span, raw)
-    if isinstance(expression, exp.Alter):
-        return _alter(expression, span, raw)
     if isinstance(expression, exp.Command):
         return _command(expression, span, raw)
-    if isinstance(expression, (exp.Insert, exp.Update, exp.Delete)):
-        return _dml(expression, span, raw)
-    if isinstance(expression, exp.TruncateTable):
-        return [_other(span, raw, "TRUNCATE", _table(expression))]
-    return []
+    if isinstance(expression, exp.Create):
+        operations = _create(expression, span, raw)
+    elif isinstance(expression, exp.Alter):
+        operations = _alter(expression, span, raw)
+    elif isinstance(expression, (exp.Insert, exp.Update, exp.Delete)):
+        operations = _dml(expression, span, raw)
+    elif isinstance(expression, exp.TruncateTable):
+        operations = [_other(span, raw, "TRUNCATE", _table(expression))]
+    else:
+        return []
+    # The table each operation names is the one `_table`/`_table_of` read the name from.
+    node = expression.this if isinstance(expression, exp.Alter) else expression.find(exp.Table)
+    schema = _schema(node)
+    return [
+        dataclasses.replace(op, schema=schema) if op.table is not None else op for op in operations
+    ]
 
 
 def _create(expression: exp.Create, span: SourceSpan, raw: str) -> list[Operation]:
@@ -241,8 +249,19 @@ def _drop(expression: exp.Drop, span: SourceSpan, raw: str) -> list[Operation]:
     if kind in DROP_KINDS:
         # One operation per dropped object, so each table gets its own MG004 and the
         # new-table exemption applies table by table.
-        names = [table.name or None for table in expression.find_all(exp.Table)] or [None]
-        return [Operation(kind=DROP_KINDS[kind], span=span, raw=raw, table=name) for name in names]
+        tables = list(expression.find_all(exp.Table))
+        if not tables:
+            return [Operation(kind=DROP_KINDS[kind], span=span, raw=raw)]
+        return [
+            Operation(
+                kind=DROP_KINDS[kind],
+                span=span,
+                raw=raw,
+                table=table.name or None,
+                schema=_schema(table),
+            )
+            for table in tables
+        ]
     return [_other(span, raw, f"DROP {kind}" if kind else "DROP", None)]
 
 
@@ -253,7 +272,13 @@ def _multi_drop(statement: str, span: SourceSpan, raw: str) -> list[Operation]:
         return []
     kind = DROP_KINDS[match["kind"].upper()]
     return [
-        Operation(kind=kind, span=span, raw=raw, table=_identifier(name.strip()))
+        Operation(
+            kind=kind,
+            span=span,
+            raw=raw,
+            table=_identifier(name.strip()),
+            schema=_raw_schema(name.strip()),
+        )
         for name in match["names"].split(",")
     ]
 
@@ -365,21 +390,21 @@ def _command(expression: exp.Command, span: SourceSpan, raw: str) -> list[Operat
                 raw=raw,
                 table=_identifier(match["table"]),
                 details={"constraint": _identifier(match["name"])},
+                schema=_raw_schema(match["table"]),
             )
         ]
 
     match = UNNAMED_CHECK.match(tail)
     if match:
-        return [
-            _check_operation(
-                span,
-                raw,
-                _identifier(match["table"]),
-                None,
-                _not_null_column(_parse_condition(match["body"])),
-                bool(match["not_valid"]),
-            )
-        ]
+        check = _check_operation(
+            span,
+            raw,
+            _identifier(match["table"]),
+            None,
+            _not_null_column(_parse_condition(match["body"])),
+            bool(match["not_valid"]),
+        )
+        return [dataclasses.replace(check, schema=_raw_schema(match["table"]))]
 
     match = CONSTRAINT_USING_INDEX.match(tail)
     if match:
@@ -389,6 +414,7 @@ def _command(expression: exp.Command, span: SourceSpan, raw: str) -> list[Operat
                 span=span,
                 raw=raw,
                 table=_identifier(match["table"]),
+                schema=_raw_schema(match["table"]),
                 details={
                     "using_index": True,
                     "primary_key": match["kind"].upper().startswith("PRIMARY"),
@@ -721,6 +747,23 @@ def _table_of(node: exp.Expression | None) -> str | None:
     if node is None:
         return None
     return node.name or None
+
+
+def _schema(node: exp.Expression | None) -> str | None:
+    """The schema a table node is qualified with, or None for an unqualified name."""
+    if isinstance(node, exp.Schema):
+        node = node.this
+    if isinstance(node, exp.Table):
+        return node.db or None
+    return None
+
+
+def _raw_schema(text: str) -> str | None:
+    """The schema part of a raw `schema.table` identifier, with quoting removed."""
+    parts = text.split(".")
+    if len(parts) < 2:
+        return None
+    return parts[-2].strip('"`') or None
 
 
 def _identifier(text: str) -> str | None:
