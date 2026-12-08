@@ -9,9 +9,10 @@ sqlglot models most ALTER forms as an `Alter` node with typed actions, but a few
 Postgres forms fall back to a generic `Command` holding the raw tail. The two
 that matter to the rules (VALIDATE CONSTRAINT and ADD CONSTRAINT ... UNIQUE
 USING INDEX) are recovered from that tail with anchored, bounded regexes;
-everything else a `Command` covers stays unmapped rather than guessed at. An
-ALTER TABLE that lands there is still reported as MG000, because a multi-action
-ALTER hides drops and rewrites and silence would read as a clean bill of health.
+everything else a `Command` covers stays unmapped rather than guessed at. A
+multi-action ALTER TABLE that lands there is split into its actions, each parsed
+on its own; any ALTER TABLE action that still maps to nothing is reported as
+MG000, because silence would read as a clean bill of health.
 """
 
 from __future__ import annotations
@@ -40,6 +41,15 @@ UNIQUE_USING_INDEX = re.compile(
     re.IGNORECASE,
 )
 ALTER_TABLE_TAIL = re.compile(r"^TABLE\s", re.IGNORECASE)
+# The head of an ALTER TABLE, so a statement sqlglot cannot parse whole can be split
+# into its comma-separated actions and each action parsed as its own ALTER TABLE.
+ALTER_TABLE_HEAD = re.compile(
+    rf"^ALTER\s+TABLE\s+(?P<if_exists>IF\s+EXISTS\s+)?(?:ONLY\s+)?(?P<table>{IDENTIFIER})\s+",
+    re.IGNORECASE,
+)
+# MySQL table options that can trail the actions. They choose how the ALTER runs and
+# change nothing in the schema, so they are not actions to check.
+MYSQL_ALTER_OPTION = re.compile(r"^(?:ALGORITHM|LOCK)\s*=?\s*\w{1,16}$", re.IGNORECASE)
 # sqlglot rejects a DROP that names more than one object, so `DROP TABLE a, b` would
 # otherwise surface only as an MG000 warning and a two-table drop would pass the gate.
 # The statement is matched whole (whitespace collapsed first), so anything beyond a
@@ -135,14 +145,23 @@ def extract(path: str, text: str, dialect: str, first_line: int = 1) -> Extracti
             )
             continue
         if not mapped and _is_unmapped_alter_table(expression):
-            diagnostics.append(
-                mg000.diagnostic(
-                    span,
-                    raw,
-                    "This ALTER TABLE uses a form migrate-guard cannot map to a known "
-                    "operation, so nothing in it was checked.",
+            split = _alter_actions(statement, dialect, span, raw)
+            if split is not None:
+                mapped, unmapped = split
+            if split is None or unmapped:
+                diagnostics.append(
+                    mg000.diagnostic(
+                        span,
+                        raw,
+                        (
+                            "This ALTER TABLE uses a form migrate-guard cannot map to a known "
+                            "operation, so nothing in it was checked."
+                            if not mapped
+                            else "Part of this ALTER TABLE uses a form migrate-guard cannot map "
+                            "to a known operation, so that part was not checked."
+                        ),
+                    )
                 )
-            )
         operations.extend(mapped)
 
     return ExtractionResult(
@@ -255,6 +274,66 @@ def _is_unmapped_alter_table(expression: exp.Expression) -> bool:
     if str(expression.this or "").upper() != "ALTER":
         return False
     return ALTER_TABLE_TAIL.match(_command_tail(expression)) is not None
+
+
+def _alter_actions(
+    statement: str, dialect: str, span: SourceSpan, raw: str
+) -> tuple[list[Operation], bool] | None:
+    """Check a multi-action ALTER TABLE one action at a time.
+
+    sqlglot cannot parse many comma-separated ALTER TABLE forms as a whole, which would
+    leave a DROP COLUMN or a SET NOT NULL among them unchecked. The actions are split
+    on top-level commas and each is parsed as `ALTER TABLE <table> <action>`, so NOT
+    VALID also stays with the action it belongs to. Returns the operations and whether
+    any action still could not be mapped, or None when the statement does not split.
+    """
+    head = ALTER_TABLE_HEAD.match(statement)
+    if head is None:
+        return None
+    actions = _top_level_parts(statement[head.end() :], dialect)
+    if actions is None or len(actions) < 2:
+        return None
+
+    prefix = f"ALTER TABLE {head['if_exists'] or ''}{head['table']} "
+    operations: list[Operation] = []
+    unmapped = False
+    for action in actions:
+        if dialect == "mysql" and MYSQL_ALTER_OPTION.match(action):
+            continue
+        try:
+            expression = sqlglot.parse_one(
+                prefix + action, read=dialect, error_level=sqlglot.ErrorLevel.RAISE
+            )
+            mapped = _operations(expression, span, raw)
+        except (SqlglotError, RecursionError):
+            mapped = []
+        if not mapped:
+            unmapped = True
+        operations.extend(mapped)
+    return operations, unmapped
+
+
+def _top_level_parts(text: str, dialect: str) -> list[str] | None:
+    """`text` split on commas outside parentheses and brackets, each part stripped."""
+    try:
+        tokens = sqlglot.tokenize(text, read=dialect)
+    except (SqlglotError, RecursionError):
+        return None
+    opening = {TokenType.L_PAREN, TokenType.L_BRACKET}
+    closing = {TokenType.R_PAREN, TokenType.R_BRACKET}
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for token in tokens:
+        if token.token_type in opening:
+            depth += 1
+        elif token.token_type in closing:
+            depth -= 1
+        elif token.token_type is TokenType.COMMA and depth == 0:
+            parts.append(text[start : token.start].strip())
+            start = token.end + 1
+    parts.append(text[start:].strip())
+    return parts if all(parts) else None
 
 
 def _command_tail(expression: exp.Command) -> str:

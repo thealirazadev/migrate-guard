@@ -275,14 +275,14 @@ def test_other_alter_commands_are_still_ignored() -> None:
 @pytest.mark.parametrize(
     ("statement", "dialect"),
     [
-        ("ALTER TABLE users ADD COLUMN a int, DROP COLUMN legacy_flag", "postgres"),
-        ("ALTER TABLE users ADD COLUMN a int, ALTER COLUMN b SET NOT NULL", "postgres"),
-        ("ALTER TABLE users MODIFY a varchar(10), MODIFY b varchar(20)", "mysql"),
-        ("ALTER TABLE users ADD COLUMN a int NOT NULL, DROP COLUMN b", "mysql"),
+        ("ALTER TABLE rooms ADD EXCLUDE USING gist (during WITH &&)", "postgres"),
+        ("ALTER TABLE rooms ADD EXCLUDE USING gist (during WITH &&), OWNER TO app", "postgres"),
+        ("ALTER TABLE users CONVERT TO CHARACTER SET utf8mb4, ENGINE=InnoDB", "mysql"),
     ],
 )
 def test_an_unmapped_alter_table_is_reported_not_dropped(statement: str, dialect: str) -> None:
-    """A multi-action ALTER falls back to a raw command; silence would read as clean."""
+    """An ALTER sqlglot keeps as a raw command, with no action that maps to an operation;
+    silence would read as clean. Multi-action ALTERs that do map: test_multi_action_alter."""
     result = sql.extract("db/x.sql", f"-- lead\n{statement};\n", dialect)
 
     assert result.operations == ()

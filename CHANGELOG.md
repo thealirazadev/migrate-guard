@@ -46,3 +46,6 @@
   Postgres 11+.
 - Serial, identity and stored generated column adds are reported under MG001 on every Postgres
   version; virtual generated columns are not.
+- A multi-action `ALTER TABLE` that sqlglot cannot parse whole is checked one action at a
+  time, so a `DROP COLUMN`, type change or `SET NOT NULL` among other actions gates instead of
+  showing only as an MG000 warning, and `NOT VALID` applies only to the action it follows.

@@ -52,8 +52,11 @@ would be worse than none. Bugs found while hardening this line:
 - sqlglot keeps ALTER forms it does not model as a generic `Command`. Treating every `Command` as
   "no operation" swallowed multi-action ALTERs, so
   `ALTER TABLE users ADD COLUMN a int, DROP COLUMN legacy_flag;` reported a clean file and hid a
-  drop. An unmapped `ALTER TABLE` now produces MG000; other `Command` statements (`SET`,
-  `VACUUM`, `ALTER SEQUENCE`) stay silent so valid SQL does not drown in noise.
+  drop. Such an `ALTER TABLE` is now split on its top-level commas and each action is parsed
+  as its own `ALTER TABLE <table> <action>`, so the drop gates under MG004 and `NOT VALID` stays
+  with the action it belongs to. Only actions that still map to nothing produce MG000; other
+  `Command` statements (`SET`, `VACUUM`, `ALTER SEQUENCE`) stay silent so valid SQL does not
+  drown in noise.
 - Two safe Postgres forms that sqlglot leaves as a `Command`, `VALIDATE CONSTRAINT` and
   `ADD CONSTRAINT ... UNIQUE USING INDEX`, are recovered with two anchored, length-bounded
   regexes, because MG001 and MG007 must recognize them to stay silent on the documented safe

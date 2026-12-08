@@ -52,8 +52,8 @@ def test_a_multi_action_alter_is_reported_instead_of_vanishing(
     )
     result = run_cli("check", str(migration), "--dialect", "postgres")
 
-    assert codes(result.stdout) == ["MG000"]
-    assert "no problems found" not in result.stdout
+    assert codes(result.stdout) == ["MG004"]
+    assert result.exit_code == 1
 
 
 def test_a_pathological_statement_does_not_abort_the_run(
