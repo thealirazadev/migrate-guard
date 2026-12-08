@@ -56,9 +56,33 @@ def test_schema_calls_inside_comments_yield_nothing() -> None:
     assert not laravel.extract("m.php", text, "postgres").operations
 
 
+def _fastest_extract(text: str, runs: int = 3) -> float:
+    """Best of a few timings, so one scheduler hiccup does not decide the result."""
+    timings = []
+    for _ in range(runs):
+        started = time.perf_counter()
+        laravel.extract("big.php", text, "postgres")
+        timings.append(time.perf_counter() - started)
+    return min(timings)
+
+
 def test_a_one_megabyte_single_line_file_finishes_quickly() -> None:
-    text = "<?php " + "$x = 'Schema::table(' . $y; " * 40_000
+    """The regexes stay linear on a long line with many near-matches.
+
+    A fixed wall-clock budget alone failed on a busy machine (1.15 s at load 32 against
+    a 1.0 s limit) while the extractor was fine. The main check now compares against a
+    baseline measured in the same run: an eighth of the input must take about an eighth
+    of the time. Linear code stays near 8x however loaded the machine is; quadratic
+    backtracking would show 64x. The absolute bound remains as a backstop for a
+    constant-factor slowdown, at 3 s: about ten times the quiet-machine time.
+    """
+    unit = "$x = 'Schema::table(' . $y; "
+    text = "<?php " + unit * 40_000
     assert len(text) > 1_000_000
-    started = time.perf_counter()
-    laravel.extract("big.php", text, "postgres")
-    assert time.perf_counter() - started < 1.0
+    small = "<?php " + unit * 5_000
+
+    baseline = _fastest_extract(small)
+    full = _fastest_extract(text)
+
+    assert full < max(baseline, 0.005) * 8 * 3, (baseline, full)
+    assert full < 3.0, (baseline, full)
