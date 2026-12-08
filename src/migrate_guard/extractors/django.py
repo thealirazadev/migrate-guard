@@ -278,8 +278,8 @@ def _extract_add_field(op_node: ast.Call) -> dict[str, Any] | None:
 
     Django fields are NOT NULL unless `null=True`. A `default=` is evaluated once in
     Python and written into the ALTER as a constant (then dropped again), so it is
-    never volatile in the database; only a `db_default=` built from a database
-    function such as `Now()` is evaluated per row.
+    never volatile in the database; only a `db_default=` built from a volatile
+    database function such as `RandomUUID()` is evaluated per row.
     """
     details: dict[str, Any] = {
         "type": None,
@@ -326,9 +326,21 @@ def _field_call(op_node: ast.Call) -> ast.Call | None:
     return None
 
 
+# Database functions whose db_default is evaluated once per statement. On Postgres
+# Django compiles Now() to STATEMENT_TIMESTAMP() and the contrib TransactionNow() to
+# CURRENT_TIMESTAMP; both are STABLE, so on 11+ ADD COLUMN stores the value once
+# instead of rewriting the table, exactly as the SQL extractor reads DEFAULT now().
+STABLE_DB_DEFAULT_CALLS = frozenset({"Value", "Now", "TransactionNow"})
+
+
 def _is_volatile_db_default(node: ast.expr) -> bool:
-    """A db_default evaluated per row: any expression call other than a plain `Value(...)`."""
-    return isinstance(node, ast.Call) and _get_call_name(node.func) != "Value"
+    """A db_default evaluated per row: any expression call not known to be stable.
+
+    `Value(...)` is a constant and `Now()` / `TransactionNow()` are stable current-time
+    functions. Every other call, such as `RandomUUID()`, is treated as volatile so an
+    unrecognized function errs toward a finding.
+    """
+    return isinstance(node, ast.Call) and _get_call_name(node.func) not in STABLE_DB_DEFAULT_CALLS
 
 
 def _runsql_literals(op_node: ast.Call) -> list[tuple[str, int]] | None:

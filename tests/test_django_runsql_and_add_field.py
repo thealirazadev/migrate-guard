@@ -80,12 +80,12 @@ def test_inline_allow_above_runsql_applies(tmp_path: Path) -> None:
     assert "matches no finding" not in result.output
 
 
-def add_field(field: str) -> list[str]:
+def add_field(field: str, postgres_version: int = 16) -> list[str]:
     text = migration(
         f'        migrations.AddField(model_name="order", name="status", field={field}),\n'
     )
     result = django.extract("shop/migrations/0006.py", text, "postgres")
-    findings = check_file(result, Config(dialect="postgres", postgres_version=16))
+    findings = check_file(result, Config(dialect="postgres", postgres_version=postgres_version))
     return [finding.code for finding in findings]
 
 
@@ -101,9 +101,19 @@ def test_python_defaults_are_constants_in_the_database() -> None:
     assert add_field("models.DateTimeField(default=timezone.now)") == []
 
 
-def test_db_default_from_a_database_function_is_volatile() -> None:
-    assert add_field("models.DateTimeField(db_default=Now())") == ["MG001"]
+def test_db_default_from_a_volatile_database_function_rewrites() -> None:
+    assert add_field("models.UUIDField(db_default=RandomUUID())") == ["MG001"]
+    assert add_field("models.FloatField(db_default=Random())") == ["MG001"]
     assert add_field('models.CharField(max_length=10, db_default=Value("new"))') == []
+
+
+def test_db_default_now_is_stable_like_default_now_in_sql() -> None:
+    # Django emits DEFAULT STATEMENT_TIMESTAMP() for Now(), which the SQL extractor
+    # already treats as stable; the two formats must agree on PostgreSQL 11+.
+    assert add_field("models.DateTimeField(db_default=Now())") == []
+    assert add_field("models.DateTimeField(db_default=models.functions.Now())") == []
+    assert add_field("models.DateTimeField(db_default=TransactionNow())") == []
+    assert add_field("models.DateTimeField(db_default=Now())", postgres_version=10) == ["MG001"]
 
 
 def test_fields_without_a_plain_column_are_not_mg003() -> None:

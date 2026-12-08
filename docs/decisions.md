@@ -77,6 +77,9 @@ reviewer has to look at and dismiss.
   known-stable functions rather than volatile ones, because a list of volatile functions would
   silently pass every function it missed. Reporting `DEFAULT now()` was a false positive on
   the most common timestamp column there is, which taught users to allow MG001 by reflex.
+  Laravel `->useCurrent()` and Django `db_default=Now()` (which Django compiles to
+  `STATEMENT_TIMESTAMP()`) or `TransactionNow()` are read the same way, so one column add gets
+  the same codes in every input format; any other Django database function stays volatile.
 - A MySQL `CHANGE` that renames a column emits both `rename_column` and a type change, so it
   reports MG005 and MG001: the statement really is a rename and a full table copy.
 
