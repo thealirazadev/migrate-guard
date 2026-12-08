@@ -256,12 +256,13 @@ def test_unique_using_index_survives_the_command_fallback() -> None:
     op = one("ALTER TABLE users ADD CONSTRAINT k UNIQUE USING INDEX users_email_key")
 
     assert op.kind is OpKind.add_unique_constraint
-    assert op.details == {"using_index": True}
+    assert op.details == {"using_index": True, "primary_key": False}
 
 
 def test_a_plain_unique_constraint_is_not_using_an_index() -> None:
     assert one("ALTER TABLE users ADD CONSTRAINT k UNIQUE (email)").details == {
-        "using_index": False
+        "using_index": False,
+        "primary_key": False,
     }
 
 
@@ -364,7 +365,7 @@ def test_mysql_add_unique_key_is_a_unique_constraint() -> None:
     op = one("ALTER TABLE users ADD UNIQUE KEY users_email_key (email)", "mysql")
 
     assert op.kind is OpKind.add_unique_constraint
-    assert op.details == {"using_index": False}
+    assert op.details == {"using_index": False, "primary_key": False}
 
 
 def test_first_line_offsets_statement_and_diagnostic_lines() -> None:

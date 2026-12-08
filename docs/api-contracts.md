@@ -147,7 +147,7 @@ MG003  error    postgres,mysql  NOT NULL column added without default or backfil
 MG004  error    postgres,mysql  DROP COLUMN / DROP TABLE (inline allow required)
 MG005  error    postgres,mysql  column or table rename breaks the deploy window
 MG006  error    postgres        foreign key added with immediate validation
-MG007  error    postgres        UNIQUE constraint without a concurrent index first
+MG007  error    postgres        UNIQUE or PRIMARY KEY constraint without a concurrent index first
 MG008  warning  postgres,mysql  enum value removal or redefinition
 MG009  warning  mysql           DDL and DML mixed in one migration
 ```

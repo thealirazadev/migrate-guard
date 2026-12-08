@@ -38,6 +38,8 @@ DB_STATEMENT = re.compile(r"DB::(statement|unprepared)\s*\(", re.IGNORECASE)
 DROP_COLUMN = re.compile(r"->\s*dropColumn\s*\(", re.IGNORECASE)
 RENAME_COLUMN = re.compile(r"->\s*renameColumn\s*\(", re.IGNORECASE)
 CREATE_INDEX = re.compile(r"->\s*(index|unique)\s*\(", re.IGNORECASE)
+# `$table->primary(...)`, or `->primary()` chained on a new column: ADD PRIMARY KEY.
+ADD_PRIMARY = re.compile(r"->\s*primary\s*\(", re.IGNORECASE)
 # A Blueprint statement: `$table->method(...)` right after `{` or `;`, then its chain.
 BLUEPRINT_STATEMENT = re.compile(r"(?<=[{;])(\s*)\$\w+\s*(?=->)")
 # The body of an arrow function closure, `fn ($table) => $table->...`, is one chain.
@@ -383,6 +385,15 @@ def _closure_operations(
             None,
             unique=match.group(1).lower() == "unique",
             concurrent=False,
+        )
+
+    for match in ADD_PRIMARY.finditer(closure):
+        operation(
+            start + match.start(),
+            OpKind.add_unique_constraint,
+            None,
+            using_index=False,
+            primary_key=True,
         )
 
     heads = (

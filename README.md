@@ -21,7 +21,7 @@ with the false-positive discipline to be trusted.
 
 - Nine rules, MG001-MG009: table-rewriting and lock-taking ALTERs, non-concurrent index
   creation, NOT NULL columns without a default or backfill, destructive drops (justification
-  required), renames, eagerly validated foreign keys, unique constraints without a concurrent
+  required), renames, eagerly validated foreign keys, unique constraints and primary keys without a concurrent
   index first, enum value removal, and DDL/DML mixing on MySQL. MG000 reports what could not
   be analyzed.
 - Dialect and version awareness: `postgres` or `mysql`, with `postgres_version` deciding what

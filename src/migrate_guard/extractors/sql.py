@@ -7,7 +7,7 @@ checked.
 
 sqlglot models most ALTER forms as an `Alter` node with typed actions, but a few
 Postgres forms fall back to a generic `Command` holding the raw tail. The two
-that matter to the rules (VALIDATE CONSTRAINT and ADD CONSTRAINT ... UNIQUE
+that matter to the rules (VALIDATE CONSTRAINT and ADD ... UNIQUE / PRIMARY KEY
 USING INDEX) are recovered from that tail with anchored, bounded regexes;
 everything else a `Command` covers stays unmapped rather than guessed at. A
 multi-action ALTER TABLE that lands there is split into its actions, each parsed
@@ -34,10 +34,13 @@ VALIDATE_CONSTRAINT = re.compile(
     rf"\s+VALIDATE\s+CONSTRAINT\s+(?P<name>{IDENTIFIER})\s*$",
     re.IGNORECASE,
 )
-UNIQUE_USING_INDEX = re.compile(
+# `ADD [CONSTRAINT name] UNIQUE | PRIMARY KEY USING INDEX idx [DEFERRABLE ...]`: attaching
+# an index built beforehand, the safe form of MG007.
+CONSTRAINT_USING_INDEX = re.compile(
     rf"^TABLE\s+(?:ONLY\s+)?(?P<table>{IDENTIFIER})"
-    rf"\s+ADD\s+CONSTRAINT\s+(?P<name>{IDENTIFIER})"
-    rf"\s+UNIQUE\s+USING\s+INDEX\s+{IDENTIFIER}\s*$",
+    rf"\s+ADD\s+(?:CONSTRAINT\s+{IDENTIFIER}\s+)?(?P<kind>UNIQUE|PRIMARY\s+KEY)"
+    rf"\s+USING\s+INDEX\s+{IDENTIFIER}"
+    r"(?:\s+(?:NOT\s+)?DEFERRABLE)?(?:\s+INITIALLY\s+(?:DEFERRED|IMMEDIATE))?\s*$",
     re.IGNORECASE,
 )
 ALTER_TABLE_TAIL = re.compile(r"^TABLE\s", re.IGNORECASE)
@@ -341,7 +344,7 @@ def _command_tail(expression: exp.Command) -> str:
 
 
 def _command(expression: exp.Command, span: SourceSpan, raw: str) -> list[Operation]:
-    """Recover the two ALTER forms sqlglot does not model from the command tail."""
+    """Recover the ALTER forms sqlglot does not model from the command tail."""
     if str(expression.this or "").upper() != "ALTER":
         return []
     tail = _command_tail(expression)
@@ -358,7 +361,7 @@ def _command(expression: exp.Command, span: SourceSpan, raw: str) -> list[Operat
             )
         ]
 
-    match = UNIQUE_USING_INDEX.match(tail)
+    match = CONSTRAINT_USING_INDEX.match(tail)
     if match:
         return [
             Operation(
@@ -366,7 +369,10 @@ def _command(expression: exp.Command, span: SourceSpan, raw: str) -> list[Operat
                 span=span,
                 raw=raw,
                 table=_identifier(match["table"]),
-                details={"using_index": True},
+                details={
+                    "using_index": True,
+                    "primary_key": match["kind"].upper().startswith("PRIMARY"),
+                },
             )
         ]
     return []
@@ -593,13 +599,13 @@ def _constraint_operation(
             table=table,
             details={"not_valid": not_valid},
         )
-    if isinstance(node, exp.UniqueColumnConstraint):
+    if isinstance(node, (exp.UniqueColumnConstraint, exp.PrimaryKey)):
         return Operation(
             kind=OpKind.add_unique_constraint,
             span=span,
             raw=raw,
             table=table,
-            details={"using_index": False},
+            details={"using_index": False, "primary_key": isinstance(node, exp.PrimaryKey)},
         )
     if isinstance(node, exp.CheckColumnConstraint) and not_valid:
         return Operation(

@@ -119,7 +119,7 @@ statement or call.
 | `rename_table` | `new_name` | RENAME TO, `Schema::rename`, `RenameModel` |
 | `create_index` | `unique` bool, `concurrent` bool | CREATE [UNIQUE] INDEX, `->index()`, `AddIndex`, `AddIndexConcurrently`, `AddField` of a `ForeignKey` (unless `db_index=False`) or `OneToOneField` |
 | `add_foreign_key` | `not_valid` bool, `inline` bool (ADD COLUMN ... REFERENCES, and Django `AddField`, which compiles to it) | ADD CONSTRAINT FOREIGN KEY, ADD COLUMN ... REFERENCES, `->foreign()`, `constrained()`, `AddField` of a `ForeignKey` or `OneToOneField` (unless `db_constraint=False`) |
-| `add_unique_constraint` | `using_index` bool | ADD CONSTRAINT UNIQUE [USING INDEX], `AddConstraint(UniqueConstraint)` |
+| `add_unique_constraint` | `using_index` bool, `primary_key` bool | ADD CONSTRAINT UNIQUE [USING INDEX], ADD [CONSTRAINT] PRIMARY KEY [USING INDEX], `->primary()` in `Schema::table`, `AddConstraint(UniqueConstraint)` |
 | `drop_type` | - | DROP TYPE (Postgres) |
 | `redefine_enum` | - | MODIFY/CHANGE to ENUM(...) (MySQL), `->enum()->change()` |
 | `dml` | `verb` (`insert`/`update`/`delete`) | raw DML statements |
@@ -171,7 +171,7 @@ the new-table exemption below applies to every rule.
 | MG004 | error | both | DROP COLUMN or DROP TABLE (inline allow required) |
 | MG005 | error | both | renaming a column or table |
 | MG006 | error | postgres | foreign key added with immediate validation |
-| MG007 | error | postgres | UNIQUE constraint without a concurrent index first |
+| MG007 | error | postgres | UNIQUE or PRIMARY KEY constraint without a concurrent index first |
 | MG008 | warning | both | enum value removal or redefinition |
 | MG009 | warning | mysql | DDL and DML mixed in one migration |
 
@@ -214,8 +214,10 @@ Per-rule detection and suppression detail:
   `ADD CONSTRAINT ... NOT VALID` now, `VALIDATE CONSTRAINT` in a later migration (SHARE UPDATE
   EXCLUSIVE, write-friendly). A `validate_constraint` op alone never fires anything.
 - **MG007** (unique constraint, Postgres). `add_unique_constraint` with `using_index = False`
-  builds its index under ACCESS EXCLUSIVE. Safe: `CREATE UNIQUE INDEX CONCURRENTLY` first,
-  then `ADD CONSTRAINT ... UNIQUE USING INDEX idx`; the `using_index = True` form never fires.
+  builds its index under ACCESS EXCLUSIVE, and so does `ADD PRIMARY KEY` (`primary_key = True`).
+  Safe: `CREATE UNIQUE INDEX CONCURRENTLY` first, then `ADD CONSTRAINT ... UNIQUE USING INDEX
+  idx` or `... PRIMARY KEY USING INDEX idx` (key columns already NOT NULL); the
+  `using_index = True` form never fires.
 - **MG008** (enum removal). MySQL: `redefine_enum` - the previous member list is unknowable
   without the old schema (schema diffing is a non-goal), and a removal or reorder copies the
   table and can corrupt values, so every enum redefinition is flagged warning for human review.

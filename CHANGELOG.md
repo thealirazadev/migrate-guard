@@ -58,3 +58,8 @@
   change written in SQL does. `db_constraint=False` and `db_index=False` are respected.
 - Django `AlterUniqueTogether(unique_together=set())`, which only drops constraints, is no
   longer reported under MG007.
+- `ADD PRIMARY KEY` on an existing table (and Laravel `->primary()` in `Schema::table`) is
+  reported under MG007, since it builds its index under ACCESS EXCLUSIVE like a UNIQUE
+  constraint. `... PRIMARY KEY USING INDEX` and an unnamed `ADD UNIQUE USING INDEX` are
+  recognized as the safe form instead of being reported as MG000. A migration that adds a
+  primary key to an existing table without an allow now fails the check.
