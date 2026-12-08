@@ -155,6 +155,8 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                     },
                 )
             )
+        elif op_class == "AlterUniqueTogether" and _clears_unique_together(op_node):
+            pass  # only drops the old constraints
         elif op_class == "AddConstraint" or op_class == "AlterUniqueTogether":
             operations.append(
                 Operation(
@@ -323,6 +325,24 @@ def _extract_add_field(op_node: ast.Call) -> dict[str, Any] | None:
             details["default_volatile"] = _is_volatile_db_default(field_kw.value)
 
     return details
+
+
+def _clears_unique_together(op_node: ast.Call) -> bool:
+    """True for `unique_together=set()` (or an empty literal, or None), which adds nothing."""
+    value: ast.expr | None = op_node.args[1] if len(op_node.args) > 1 else None
+    for keyword in op_node.keywords:
+        if keyword.arg == "unique_together":
+            value = keyword.value
+    if isinstance(value, ast.Constant):
+        return value.value is None
+    if isinstance(value, (ast.Set, ast.Dict, ast.List, ast.Tuple)):
+        return not (value.elts if not isinstance(value, ast.Dict) else value.keys)
+    return (
+        isinstance(value, ast.Call)
+        and _get_call_name(value.func) == "set"
+        and not value.args
+        and not value.keywords
+    )
 
 
 def _relation_operations(op_node: ast.Call, span: SourceSpan, raw: str) -> list[Operation]:

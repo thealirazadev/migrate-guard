@@ -56,3 +56,5 @@
 - Django `AddField` of a `ForeignKey` or `OneToOneField` reports the validated foreign key
   (MG006) and the blocking index (MG002) that Django creates with it on Postgres, as the same
   change written in SQL does. `db_constraint=False` and `db_index=False` are respected.
+- Django `AlterUniqueTogether(unique_together=set())`, which only drops constraints, is no
+  longer reported under MG007.
