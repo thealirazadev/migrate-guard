@@ -39,6 +39,8 @@ RENAME_COLUMN = re.compile(r"->\s*renameColumn\s*\(", re.IGNORECASE)
 CREATE_INDEX = re.compile(r"->\s*(index|unique)\s*\(", re.IGNORECASE)
 # A Blueprint statement: `$table->method(...)` right after `{` or `;`, then its chain.
 BLUEPRINT_STATEMENT = re.compile(r"(?<=[{;])(\s*)\$\w+\s*(?=->)")
+# The body of an arrow function closure, `fn ($table) => $table->...`, is one chain.
+ARROW_BODY = re.compile(r"(\s*)\$\w+\s*(?=->)")
 CHAINED_CALL = re.compile(r"\s*->\s*(\w+)\s*\(")
 PAREN = re.compile(r"[()]")
 # An SQL expression rather than a PHP value: Laravel sends it verbatim as the DEFAULT.
@@ -259,15 +261,27 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
     for match in SCHEMA_TABLE.finditer(masked):
         statements += 1
         (table,) = _names(source.arguments(match.end(), limit=1), 1)
-        closure_start = masked.find("{", match.end())
-        if closure_start == -1:
+        # The closure is looked for only inside this call, so a closure written as an
+        # arrow function never borrows the body of the next Schema::table in the file.
+        call_end = _find_matching_paren(masked, match.end() - 1, len(masked))
+        if call_end == -1:
             continue
-        closure_end = _find_matching_brace(masked, closure_start)
-        if closure_end == -1:
+        closure_start = masked.find("{", match.end(), call_end)
+        if closure_start != -1:
+            closure_end = _find_matching_brace(masked, closure_start)
+            if closure_end == -1 or closure_end > call_end:
+                continue
+            found.extend(
+                _closure_operations(source, closure_start, closure_end, table, span_at, dialect)
+            )
             continue
-        found.extend(
-            _closure_operations(source, closure_start, closure_end, table, span_at, dialect)
-        )
+        arrow = masked.find("=>", match.end(), call_end)
+        if arrow != -1:
+            found.extend(
+                _closure_operations(
+                    source, arrow + 1, call_end, table, span_at, dialect, arrow=True
+                )
+            )
 
     for match in DB_STATEMENT.finditer(masked):
         literal = source.arguments(match.end(), limit=1)[0]
@@ -298,9 +312,19 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
 
 
 def _closure_operations(
-    source: _Source, start: int, end: int, table: str | None, span_at: SpanAt, dialect: str
+    source: _Source,
+    start: int,
+    end: int,
+    table: str | None,
+    span_at: SpanAt,
+    dialect: str,
+    arrow: bool = False,
 ) -> list[tuple[int, Operation]]:
-    """Column operations inside one `Schema::table` closure, all on `table`."""
+    """Column operations inside one `Schema::table` closure, all on `table`.
+
+    `start` is the closure's `{`, or for an arrow function the `>` of its `=>`, whose
+    body is a single chain rather than statements.
+    """
     closure = source.masked[start : end + 1]
     found: list[tuple[int, Operation]] = []
 
@@ -337,7 +361,12 @@ def _closure_operations(
             concurrent=False,
         )
 
-    for match in BLUEPRINT_STATEMENT.finditer(closure):
+    heads = (
+        [match for match in [ARROW_BODY.match(closure, 1)] if match is not None]
+        if arrow
+        else list(BLUEPRINT_STATEMENT.finditer(closure))
+    )
+    for match in heads:
         offset = start + match.end(1)
         calls = _call_chain(source, start + match.end(), end)
         for kind, column, details in _blueprint_command(source, calls, dialect):
