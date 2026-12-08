@@ -32,9 +32,10 @@
 - Integration: extractor + engine + reporter over fixture files via `CliRunner`; diff-base
   mode runs against a real scratch git repo (branch point, merges from the target branch,
   renames, untracked files, shallow clones, unknown refs, and git missing from PATH).
-- End to end (planned with the GitHub Action): a self-test workflow that runs the packaged CLI
-  against the repo's own fixtures and asserts the failing job fails with annotations. It does
-  not exist yet; today the CLI-level tests through `CliRunner` are the outermost layer.
+- Action: `tests/test_action.py` runs `scripts/action-run.sh` (the action's check step) with a
+  stub CLI and once with the real one, and runs its history fetching against shallow clones of
+  scratch repositories over `file://`. A self-test workflow that runs the action itself on a
+  runner does not exist yet.
 
 Coverage target: every rule code, every documented safe form, every exit code, every failure
 mode in `docs/architecture.md`, and every config rejection produced by at least one test.
@@ -77,8 +78,8 @@ uv run migrate-guard explain MG001
 - `lint`: `uv run ruff check .` then `uv run black --check .`
 - `test`: `uv run pytest`
 
-There is no action self-test or release workflow yet; both are planned alongside the GitHub
-Action and PyPI publishing.
+There is no action self-test or release workflow yet; both are planned alongside PyPI
+publishing.
 
 ## Definition of "done" for a feature
 

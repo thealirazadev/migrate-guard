@@ -1,8 +1,8 @@
 # Architecture - migrate-guard
 
-Status: the flow below is the full design. Only the composite GitHub Action (`action.yml`) is
-not built yet; everything else described here is, including the JSON and GitHub reporters
-(`--format`), `--fail-on` and diff-base mode (`--diff-base`).
+Status: the flow below is the full design and is built, including the JSON and GitHub reporters
+(`--format`), `--fail-on`, diff-base mode (`--diff-base`) and the composite GitHub Action
+(`action.yml`).
 
 ## App flow
 
@@ -83,8 +83,9 @@ Runtime dependencies: sqlglot and click. Everything else is standard library.
 - **`rules/`** - One module per rule plus `base.py` (the `Rule` protocol and registry); each
   module owns its detection logic, message, safe-alternative text, and the `explain` long form.
 - **`reporters/`** - `text.py`, `json.py`, `github.py`; pure result-to-stdout functions, per `docs/design.md`.
-- **`action.yml`** (repo root) - Composite GitHub Action: setup-python, `pip install
-  migrate-guard==<version>`, run `check` with `--format github` and a PR-aware diff base.
+- **`action.yml`** (repo root) - Composite GitHub Action: setup-python, install the action's
+  own source (or `migrate-guard==<version>`) into a virtualenv, then `scripts/action-run.sh`
+  runs `check` with `--format github` and a PR-aware diff base.
 
 ## Data model
 

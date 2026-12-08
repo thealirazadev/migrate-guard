@@ -40,10 +40,10 @@ with the false-positive discipline to be trusted.
 
 - Diff-base adoption mode: `--diff-base origin/main` lints only the migration files changed
   since the merge base with that ref, so repos with years of history start clean.
-
-## Planned
-
-- A composite GitHub Action wrapping the CLI, with PR-aware diff-base defaults.
+- A composite GitHub Action (`action.yml`) wrapping the CLI. On pull requests it lints only the
+  PR's changed migrations and fetches just enough history for that, so the default one-commit
+  `actions/checkout` is enough. Inputs are listed in
+  [docs/api-contracts.md](docs/api-contracts.md#github-action-contract-actionyml).
 
 ## Quick start
 
@@ -82,6 +82,5 @@ gating finding, 2 means the run failed, for example a bad config or a malformed 
 Work in progress. Implemented today: the `check`, `rules` and `explain` commands, all nine rules
 plus MG000 diagnostics, the SQL, Laravel and Django extractors, strict `.migrateguard.toml`
 validation, the `ignore` list, config and inline allows, `--dialect`, `--postgres-version`,
-`--fail-on` and `--diff-base`, and the text, JSON and GitHub reporters with 0/1/2 exit codes.
-Not built yet: the GitHub Action (`action.yml`). The parts of `docs/` that describe it are
-planned behavior.
+`--fail-on` and `--diff-base`, the text, JSON and GitHub reporters with 0/1/2 exit codes, and
+the composite GitHub Action (`action.yml`).

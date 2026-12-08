@@ -238,25 +238,34 @@ Semantics:
 Composite action; wraps the CLI. Usage:
 
 ```yaml
+- uses: actions/checkout@v4
 - uses: thealirazadev/migrate-guard@v1
   with:
     paths: db/migrations
-    diff-base: origin/${{ github.base_ref }}
 ```
 
 | Input | Default | Meaning |
 |---|---|---|
-| `paths` | (config) | Space-separated paths passed to `check` |
-| `config` | `.migrateguard.toml` | Config file path |
-| `diff-base` | base branch on PRs, empty otherwise | Passed as `--diff-base` when non-empty |
-| `fail-on` | (config) | Passed as `--fail-on` when set |
-| `format` | `github` | Output format |
-| `version` | pinned in the action | migrate-guard version to `pip install` |
+| `paths` | empty (config `paths`) | Space- or newline-separated paths passed to `check` after `--` |
+| `config` | empty (CLI reads `./.migrateguard.toml` when present) | Passed as `--config` when set |
+| `diff-base` | `auto` | Passed as `--diff-base`; `auto` means `origin/<base branch>` on pull requests and a full run otherwise; empty always means a full run |
+| `fail-on` | empty (config) | Passed as `--fail-on` when set |
+| `format` | `github` | Passed as `--format` when set |
+| `version` | empty (the action's own source) | migrate-guard version to `pip install` from PyPI instead |
 
-Behavior: installs Python 3.12 and `migrate-guard==<version>`, runs `check`, and lets the
-CLI exit code fail or pass the step. On `pull_request` events the default `diff-base` is the
-PR base branch, so only the PR's migration changes are linted; on other events the default is
-a full run. Annotations appear inline because the default format is `github`.
+Behavior: sets up Python 3.12 with `actions/setup-python` without changing the job's `PATH`,
+installs migrate-guard into a virtualenv under `$RUNNER_TEMP` (from the action's own checkout,
+so `@v1` or a commit SHA pins the linter too), runs `check`, and lets the CLI exit code fail or
+pass the step. Annotations appear inline because the default format is `github`.
+
+On a pull request with `diff-base: auto`, only the PR's migration changes are linted. The
+action fetches the base branch and deepens the default one-commit `actions/checkout` clone
+until the merge base exists (50, 200, then 1000 more commits, then the full history), so no
+`fetch-depth` setting is needed. The base branch and the checked-out commit are each deepened
+by their own fetch, so this also works when no remote branch contains the checked-out commit. For any other ref, fetch it yourself before the step.
+
+Inputs reach the shell only as environment variables, never as `${{ }}` expansions inside a
+script, so a path or ref cannot inject commands. Runs on Linux and macOS runners.
 
 ## Stability policy
 
