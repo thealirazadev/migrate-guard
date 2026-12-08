@@ -18,6 +18,10 @@
 - The SQL extractor covers the full set of supported operations.
 - Laravel and Django migration files are extracted and linted.
 - Migration files are discovered from the configured paths, with PHP and Python formats wired in.
+- `--format json` and `--format github` reporters, and `--fail-on` as a flag.
+- `--diff-base REF` lints only migration files changed since the merge base with REF.
+- Laravel `DB::statement` SQL, column adds, `->change()` and foreign keys are checked.
+- Django `RunSQL` statements are checked at their file lines.
 
 ### Fixed
 - Inline allow comments, config `[[allow]]` entries and the `ignore` list are applied; before,
@@ -33,3 +37,12 @@
 - Every parser failure is contained to the file that caused it.
 - Unmapped ALTER TABLE statements are reported as MG000.
 - The MG009 message wording was corrected.
+- Laravel and Django findings point at the right file line.
+- Django `AddField` follows Django's NOT NULL and default rules.
+- A multi-table `DROP TABLE` reports every table under MG004.
+- An inline `REFERENCES` on `ADD COLUMN` is reported under MG006.
+- `DEFAULT now()` and the other stable current-time defaults (including Laravel
+  `useCurrent()` and Django `db_default=Now()`) are no longer reported as rewrites on
+  Postgres 11+.
+- Serial, identity and stored generated column adds are reported under MG001 on every Postgres
+  version; virtual generated columns are not.
