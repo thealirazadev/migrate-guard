@@ -299,6 +299,10 @@ def _extract_add_field(op_node: ast.Call) -> dict[str, Any] | None:
     details["type"] = field_class or None
     if field_class in COMPUTED_FIELDS:
         details["not_null"] = False
+        if _keyword_is_true(field, "db_persist"):
+            # A persisted GeneratedField is GENERATED ALWAYS AS (...) STORED, which
+            # computes a value for every existing row and rewrites the table.
+            details.update(has_default=True, default_volatile=True, fill="generated")
         return details
 
     for field_kw in field.keywords:
@@ -314,6 +318,15 @@ def _extract_add_field(op_node: ast.Call) -> dict[str, Any] | None:
             details["default_volatile"] = _is_volatile_db_default(field_kw.value)
 
     return details
+
+
+def _keyword_is_true(call: ast.Call, name: str) -> bool:
+    """True when `name=` is passed as anything but a literal False or None."""
+    for keyword in call.keywords:
+        if keyword.arg == name:
+            value = keyword.value
+            return not (isinstance(value, ast.Constant) and value.value in (False, None))
+    return False
 
 
 def _field_call(op_node: ast.Call) -> ast.Call | None:

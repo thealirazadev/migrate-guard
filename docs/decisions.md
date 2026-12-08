@@ -80,6 +80,12 @@ reviewer has to look at and dismiss.
   Laravel `->useCurrent()` and Django `db_default=Now()` (which Django compiles to
   `STATEMENT_TIMESTAMP()`) or `TransactionNow()` are read the same way, so one column add gets
   the same codes in every input format; any other Django database function stays volatile.
+- A column that fills existing rows with a per-row value is a rewrite on every version even
+  though it carries no volatile `DEFAULT` expression: a serial type (`DEFAULT nextval(...)`),
+  `GENERATED ... AS IDENTITY`, and a `STORED` generated column. Laravel `increments`,
+  `->generatedAs()` and `->storedAs()` and a Django `GeneratedField(db_persist=True)` map to the
+  same `fill`. A virtual generated column (PostgreSQL 18, Laravel `->virtualAs()`, Django
+  `db_persist=False`) is computed on read, so it neither rewrites nor counts as MG003.
 - A MySQL `CHANGE` that renames a column emits both `rename_column` and a type change, so it
   reports MG005 and MG001: the statement really is a rename and a full table copy.
 

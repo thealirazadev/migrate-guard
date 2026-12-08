@@ -108,7 +108,7 @@ statement or call.
 | kind | details | produced by |
 |---|---|---|
 | `create_table` | - | CREATE TABLE, `Schema::create`, `CreateModel` |
-| `add_column` | `type`, `not_null` bool, `has_default` bool, `default_volatile` bool | ADD COLUMN, builder column methods, `AddField` |
+| `add_column` | `type`, `not_null` bool, `has_default` bool, `default_volatile` bool, optional `fill` (`serial`, `identity`, `generated`: a per-row value that is not a DEFAULT expression) | ADD COLUMN, builder column methods, `AddField` |
 | `alter_column_type` | `new_type`, `old_type` (None when unknowable) | ALTER COLUMN TYPE, MODIFY/CHANGE, `->change()`, `AlterField` |
 | `set_not_null` | - | SET NOT NULL, `AlterField(null=False)`, `->nullable(false)->change()` |
 | `add_check_not_valid` | `column` guessed from `IS NOT NULL` body, else None | ADD CONSTRAINT CHECK ... NOT VALID |
@@ -183,7 +183,8 @@ Per-rule detection and suppression detail:
   rewrites under ACCESS EXCLUSIVE; (b) `add_column` with a default on `postgres_version < 11`
   (whole-table rewrite; on 11+ a non-volatile default, including a stable one such as `now()`,
   is metadata-only and must not fire, while a volatile default such as `clock_timestamp()` still
-  rewrites and fires); (c) `set_not_null`, which takes
+  rewrites and fires, as does any column with a `fill`: serial, identity, or STORED generated,
+  each computing a value per existing row); (c) `set_not_null`, which takes
   ACCESS EXCLUSIVE and scans the table - suppressed when `postgres_version >= 12` and an
   earlier op in the same file added and validated a `CHECK (col IS NOT NULL) NOT VALID`
   (Postgres then skips the scan). MySQL trigger: `alter_column_type` unless the change is

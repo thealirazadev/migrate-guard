@@ -415,7 +415,16 @@ def _blueprint_command(source: _Source, calls: list[_Call], dialect: str) -> lis
     details = _column_details(head.name, _not_null(source, modifiers.get("nullable")))
     default = modifiers.get("default")
     if increments:
-        details.update(has_default=True, default_volatile=True)
+        details.update(has_default=True, default_volatile=True, fill="serial")
+    elif "storedas" in modifiers:
+        # GENERATED ALWAYS AS (...) STORED computes a value for every existing row.
+        details.update(has_default=True, default_volatile=True, fill="generated")
+    elif "generatedas" in modifiers:
+        # Postgres GENERATED ... AS IDENTITY draws a sequence value for every row.
+        details.update(has_default=True, default_volatile=True, fill="identity")
+    elif "virtualas" in modifiers:
+        # Computed on read: existing rows are not touched and never lack a value.
+        details.update(has_default=True, default_volatile=False)
     elif "usecurrent" in modifiers:
         # CURRENT_TIMESTAMP is STABLE, not volatile, so on Postgres 11+ the default is
         # stored once instead of rewriting the table. The SQL extractor reads the same

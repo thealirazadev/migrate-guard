@@ -82,6 +82,8 @@ STABLE_TIME_NODES = (
     exp.AtTimeZone,
 )
 STABLE_TIME_FUNCTIONS = frozenset({"transaction_timestamp", "statement_timestamp"})
+# Postgres serial pseudo-types: shorthand for an integer column with DEFAULT nextval(...).
+SERIAL_TYPES = frozenset({"serial", "bigserial", "smallserial", "serial2", "serial4", "serial8"})
 
 
 def extract(path: str, text: str, dialect: str, first_line: int = 1) -> ExtractionResult:
@@ -364,7 +366,17 @@ def _add_column(
     reads `add_foreign_key`.
     """
     column = _name(action.this)
+    column_type = _type_name(action.args.get("kind"))
     default = _constraint_of(action, exp.DefaultColumnConstraint)
+    details: dict[str, object] = {
+        "type": column_type,
+        "not_null": _is_not_null(action),
+        "has_default": default is not None,
+        "default_volatile": default is not None and _volatile(default.this),
+    }
+    per_row = _per_row_fill(action, column_type)
+    if per_row is not None:
+        details.update(has_default=True, default_volatile=True, fill=per_row)
     operations = [
         Operation(
             kind=OpKind.add_column,
@@ -372,12 +384,7 @@ def _add_column(
             raw=raw,
             table=table,
             column=column,
-            details={
-                "type": _type_name(action.args.get("kind")),
-                "not_null": _is_not_null(action),
-                "has_default": default is not None,
-                "default_volatile": default is not None and _volatile(default.this),
-            },
+            details=details,
         )
     ]
     if _constraint_of(action, exp.Reference) is not None:
@@ -392,6 +399,25 @@ def _add_column(
             )
         )
     return operations
+
+
+def _per_row_fill(action: exp.ColumnDef, column_type: str | None) -> str | None:
+    """How a new column gets a value computed for each existing row, or None.
+
+    serial types are DEFAULT nextval(...), identity columns draw from a sequence, and a
+    STORED generated column evaluates its expression per row: all three rewrite the
+    table on every Postgres version. sqlglot reads GENERATED ALWAYS AS (expr) without
+    STORED, a virtual column on PostgreSQL 18, as an identity constraint carrying the
+    expression; that form is computed on read and fills nothing.
+    """
+    if column_type in SERIAL_TYPES:
+        return "serial"
+    identity = _constraint_of(action, exp.GeneratedAsIdentityColumnConstraint)
+    if identity is not None and identity.args.get("expression") is None:
+        return "identity"
+    if _constraint_of(action, exp.ComputedColumnConstraint) is not None:
+        return "generated"
+    return None
 
 
 def _alter_column(
