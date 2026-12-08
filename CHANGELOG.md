@@ -53,3 +53,6 @@
   checked. Before, its drop or column change was missed, and the next closure in the file was
   read in its place and reported a second time under the wrong table.
 - Laravel `Schema::dropColumns('table', [...])` is reported under MG004 for every column.
+- Django `AddField` of a `ForeignKey` or `OneToOneField` reports the validated foreign key
+  (MG006) and the blocking index (MG002) that Django creates with it on Postgres, as the same
+  change written in SQL does. `db_constraint=False` and `db_index=False` are respected.

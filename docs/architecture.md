@@ -117,8 +117,8 @@ statement or call.
 | `drop_table` | - | DROP TABLE, `Schema::drop[IfExists]`, `DeleteModel` |
 | `rename_column` | `new_name` | RENAME COLUMN, CHANGE with new name, `renameColumn`, `RenameField` |
 | `rename_table` | `new_name` | RENAME TO, `Schema::rename`, `RenameModel` |
-| `create_index` | `unique` bool, `concurrent` bool | CREATE [UNIQUE] INDEX, `->index()`, `AddIndex`, `AddIndexConcurrently` |
-| `add_foreign_key` | `not_valid` bool, `inline` bool (SQL only, for ADD COLUMN ... REFERENCES) | ADD CONSTRAINT FOREIGN KEY, ADD COLUMN ... REFERENCES, `->foreign()`, `constrained()` |
+| `create_index` | `unique` bool, `concurrent` bool | CREATE [UNIQUE] INDEX, `->index()`, `AddIndex`, `AddIndexConcurrently`, `AddField` of a `ForeignKey` (unless `db_index=False`) or `OneToOneField` |
+| `add_foreign_key` | `not_valid` bool, `inline` bool (ADD COLUMN ... REFERENCES, and Django `AddField`, which compiles to it) | ADD CONSTRAINT FOREIGN KEY, ADD COLUMN ... REFERENCES, `->foreign()`, `constrained()`, `AddField` of a `ForeignKey` or `OneToOneField` (unless `db_constraint=False`) |
 | `add_unique_constraint` | `using_index` bool | ADD CONSTRAINT UNIQUE [USING INDEX], `AddConstraint(UniqueConstraint)` |
 | `drop_type` | - | DROP TYPE (Postgres) |
 | `redefine_enum` | - | MODIFY/CHANGE to ENUM(...) (MySQL), `->enum()->change()` |

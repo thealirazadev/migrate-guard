@@ -116,6 +116,7 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                     details=details,
                 )
             )
+            operations.extend(_relation_operations(op_node, span, raw))
         elif op_class == "RemoveField":
             operations.append(Operation(kind=OpKind.drop_column, span=span, raw=raw))
         elif op_class == "RenameField":
@@ -197,6 +198,10 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
 NO_COLUMN_FIELDS = frozenset({"ManyToManyField"})
 # Fields whose values the database computes, so existing rows never lack one.
 COMPUTED_FIELDS = frozenset({"GeneratedField"})
+# Fields that reference another model. On Postgres Django adds them as
+# `ADD COLUMN ... REFERENCES ...`, validated against every existing row, then builds a
+# plain (blocking) index on the column, or an inline UNIQUE for a one-to-one.
+RELATION_FIELDS = frozenset({"ForeignKey", "OneToOneField"})
 
 # Where each operation keeps its model and field name: (keyword, position).
 _MODEL_ARG: dict[str, tuple[str, int]] = {
@@ -318,6 +323,49 @@ def _extract_add_field(op_node: ast.Call) -> dict[str, Any] | None:
             details["default_volatile"] = _is_volatile_db_default(field_kw.value)
 
     return details
+
+
+def _relation_operations(op_node: ast.Call, span: SourceSpan, raw: str) -> list[Operation]:
+    """The foreign key and index Django adds with a ForeignKey or OneToOneField.
+
+    `db_constraint=False` leaves out the constraint and `db_index=False` the index of a
+    ForeignKey; a one-to-one (or `unique=True`) column always gets a unique index. Only a
+    literal False turns a part off, so a value computed at runtime errs toward a finding.
+    """
+    field = _field_call(op_node)
+    if field is None or _get_call_name(field.func) not in RELATION_FIELDS:
+        return []
+    operations: list[Operation] = []
+    if not _keyword_is_false(field, "db_constraint"):
+        operations.append(
+            Operation(
+                kind=OpKind.add_foreign_key,
+                span=span,
+                raw=raw,
+                details={"not_valid": False, "inline": True},
+            )
+        )
+    unique = _get_call_name(field.func) == "OneToOneField" or _keyword_is_true(field, "unique")
+    if unique or not _keyword_is_false(field, "db_index"):
+        operations.append(
+            Operation(
+                kind=OpKind.create_index,
+                span=span,
+                raw=raw,
+                details={"unique": unique, "concurrent": False},
+            )
+        )
+    return operations
+
+
+def _keyword_is_false(call: ast.Call, name: str) -> bool:
+    """True only when `name=` is passed as a literal False."""
+    return any(
+        keyword.arg == name
+        and isinstance(keyword.value, ast.Constant)
+        and keyword.value.value is False
+        for keyword in call.keywords
+    )
 
 
 def _keyword_is_true(call: ast.Call, name: str) -> bool:
