@@ -24,6 +24,9 @@
 - Django `RunSQL` statements are checked at their file lines.
 
 ### Fixed
+- The new-table exemption also covered statements before the `CREATE TABLE`, so dropping or
+  renaming a live table and then recreating it (`DROP TABLE orders; CREATE TABLE orders ...`)
+  reported nothing. Only statements after the CREATE are exempt now.
 - Inline allow comments, config `[[allow]]` entries and the `ignore` list are applied; before,
   they were validated but every finding still gated. Malformed inline allows exit 2, and allows
   that match nothing print a warning.

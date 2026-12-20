@@ -3,7 +3,8 @@
 The new-table exemption lives here rather than in each rule: a table created in
 the same file has no rows and no traffic, so no operation on it can lock or
 rewrite anything that matters. Centralizing it removes the largest class of
-false positives in one place.
+false positives in one place. It covers only operations after the CREATE: one
+before it (`DROP TABLE orders; CREATE TABLE orders ...`) still hits the live table.
 
 Tables are matched by schema and name, so creating archive.orders does not exempt
 public.orders. An unqualified name is in the default schema: `public` on Postgres.
@@ -28,11 +29,15 @@ def check_file(result: ExtractionResult, config: Config) -> list[Finding]:
     """Findings for one file: its diagnostics plus every applicable rule's verdict."""
     operations = result.operations
     default_schema = DEFAULT_SCHEMA.get(config.dialect)
-    new_tables = _tables_created_here(operations, default_schema)
+    # Filled in file order: only statements after a table's CREATE are exempt. A DROP or
+    # RENAME before it still acts on the live table the CREATE then replaces.
+    new_tables: set[tuple[str | None, str]] = set()
     findings = list(result.diagnostics)
     rules = rules_for(config.dialect)
 
     for index, op in enumerate(operations):
+        if op.kind is OpKind.create_table and op.table is not None:
+            new_tables.add(_table_key(op, default_schema))
         if op.table is not None and _table_key(op, default_schema) in new_tables:
             continue
         for rule in rules:
@@ -46,16 +51,6 @@ def check_file(result: ExtractionResult, config: Config) -> list[Finding]:
 def sort_findings(findings: Sequence[Finding]) -> list[Finding]:
     """Deterministic report order: file, then line, then rule code."""
     return sorted(findings, key=lambda f: (f.span.file, f.span.line, f.code))
-
-
-def _tables_created_here(
-    operations: Sequence[Operation], default_schema: str | None
-) -> set[tuple[str | None, str]]:
-    return {
-        _table_key(op, default_schema)
-        for op in operations
-        if op.kind is OpKind.create_table and op.table is not None
-    }
 
 
 def _table_key(op: Operation, default_schema: str | None) -> tuple[str | None, str]:
