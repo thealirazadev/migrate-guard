@@ -24,15 +24,17 @@ scanned by tests that assert nothing happened.
 
 ## 3. The new-table exemption lives in the engine
 
-`engine.check_file()` collects every table created in the file and skips all operations on those
-tables before any rule runs. A table created in the same migration has no rows and no traffic, so
+`engine.check_file()` records each table created in the file and skips the operations that follow
+on those tables before any rule runs. A table created in the same migration has no rows and no traffic, so
 nothing done to it can lock or rewrite anything that matters. Putting this in one place removes
 the largest class of false positives and keeps each rule module focused on its own semantics.
 
 Tables are compared by schema and name. Comparing bare names let `CREATE TABLE archive.orders`
 exempt every later `ALTER TABLE public.orders` in the file, silencing findings on a live table.
-An unqualified name means the default schema: `public` on Postgres, which is where it lands
-unless a migration changes `search_path`. MySQL has no default to assume (it is whatever
+Only statements after the CREATE are exempt: `DROP TABLE orders; CREATE TABLE orders ...` or
+`ALTER TABLE orders RENAME TO orders_old` ahead of the CREATE acts on the live table, so those
+are still reported. An unqualified name means the default schema: `public` on Postgres, which
+is where it lands unless a migration changes `search_path`. MySQL has no default to assume (it is whatever
 database the connection uses), so an unqualified name there matches only an unqualified one;
 when unsure, the exemption errs toward reporting.
 

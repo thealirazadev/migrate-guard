@@ -234,8 +234,10 @@ Per-rule detection and suppression detail:
 
 ### New-table exemption (engine-wide)
 
-Before rules run, the engine collects every table with a `create_table` op in the current file;
-any operation targeting one of those tables is exempt from every rule. Tables match by schema
+The engine walks the file in order and records each table a `create_table` op creates; any
+later operation targeting one of those tables is exempt from every rule. An operation before
+the CREATE is still checked, because it acts on the live table the CREATE then replaces
+(`DROP TABLE orders; CREATE TABLE orders ...` reports the drop). Tables match by schema
 and name: `CREATE TABLE archive.orders` does not exempt `ALTER TABLE public.orders`. An
 unqualified name is in the default schema, `public` on Postgres (`orders` and `public.orders`
 match). MySQL has no fixed default schema, so there an unqualified name matches only an

@@ -39,6 +39,25 @@ def test_the_exemption_ignores_identifier_case() -> None:
     assert findings == []
 
 
+def test_operations_before_the_create_are_still_checked() -> None:
+    # Dropping or renaming the live table and then recreating it is not a new table.
+    findings = check_file(
+        result_for(
+            make_op(OpKind.drop_table, table="sessions", line=1),
+            make_op(OpKind.rename_table, table="users", line=2, new_name="users_old"),
+            make_op(OpKind.create_table, table="sessions", line=3),
+            make_op(OpKind.create_table, table="users", line=4),
+            make_op(OpKind.drop_column, table="sessions", column="scratch", line=5),
+        ),
+        POSTGRES,
+    )
+
+    assert [(finding.code, finding.span.line) for finding in findings] == [
+        ("MG004", 1),
+        ("MG005", 2),
+    ]
+
+
 def test_other_tables_are_still_checked() -> None:
     findings = check_file(
         result_for(
