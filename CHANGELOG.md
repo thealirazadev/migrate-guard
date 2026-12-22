@@ -112,3 +112,6 @@
   a constant cast to a user-defined type (`'active'::account_status`, the usual enum default)
   is no longer reported under MG001 as a volatile default on Postgres 11+. Operators and
   function calls in a default are still treated as volatile.
+- A migration file saved with a UTF-8 byte order mark is checked in full. The mark made the
+  first SQL statement unparseable, so a `DROP TABLE` there was only an MG000 warning and did
+  not gate, and it made a whole Django migration "not valid Python".

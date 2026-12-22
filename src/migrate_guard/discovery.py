@@ -51,9 +51,15 @@ def discover(paths: Sequence[str]) -> list[MigrationFile]:
 
 
 def read_source(path: str) -> str:
-    """Read a migration file; an unreadable file is an environment error, not a finding."""
+    """Read a migration file; an unreadable file is an environment error, not a finding.
+
+    A leading UTF-8 byte order mark, which Windows editors often save, is dropped. Kept, it
+    made the first SQL statement unparseable (an MG000 warning in place of, say, the MG004
+    of a DROP TABLE) and a whole Django migration "not valid Python". Line numbers do not
+    change, since the mark sits before the first character of line 1.
+    """
     try:
-        return Path(path).read_text(encoding="utf-8")
+        return Path(path).read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
         raise MigrateGuardError(f"{path} is not valid UTF-8 text") from exc
     except OSError as exc:
