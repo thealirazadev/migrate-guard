@@ -43,7 +43,10 @@ def parse_inline(path: str, text: str, fmt: str) -> tuple[Allow, ...]:
     markers = MARKERS.get(fmt, ())
     codes_known = known_codes()
     allows: list[Allow] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    # Lines are counted at newlines only, as the extractors count them. `splitlines` also
+    # breaks at form feeds and U+2028, so after one an allow's line ran ahead of the
+    # statements' and the allow could waive the statement after the one it was written for.
+    for number, line in enumerate(text.split("\n"), start=1):
         match = _DIRECTIVE.search(line)
         if match is None or match["marker"] not in markers:
             continue

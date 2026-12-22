@@ -232,7 +232,7 @@ def _string_list(value: Any, key: str, path: Path) -> list[str]:
 def _where(text: str, key: str) -> str:
     """Best-effort line number for a key, since tomllib does not report positions."""
     pattern = re.compile(rf"^\s*(?:\[\[?[\w.-]*\.)?{re.escape(key)}\s*(?:=|\]\]?)")
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(text.split("\n"), start=1):
         if pattern.match(line):
             return f" (line {number})"
     return ""

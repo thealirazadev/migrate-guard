@@ -8,6 +8,8 @@ from click.testing import Result
 
 from migrate_guard import allows
 from migrate_guard.config import Config, ConfigAllow, MigrateGuardError
+from migrate_guard.engine import check_file
+from migrate_guard.extractors import sql
 from migrate_guard.ir import Allow, Finding, SourceSpan
 
 PATH = "db/migrations/0001_test.sql"
@@ -47,6 +49,25 @@ def test_parse_accepts_each_comment_style(fmt: str, line: str) -> None:
     assert allow.reason == "audit_legacy retired, OPS-1123"
     assert allow.span == SourceSpan(file=PATH, line=2)
     assert allow.source == "inline"
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\x0b", "\x1c", "\x85", "\u2028"])
+def test_an_allow_waives_its_own_statement_after_a_form_feed(separator: str) -> None:
+    # The allow's line was counted with splitlines, which also breaks at these characters,
+    # so it ran ahead of the statement lines and waived the second DROP instead of the first.
+    text = (
+        f"-- page one{separator} two{separator} three\n"
+        '-- migrate-guard: allow MG004 reason="legacy retired, OPS-7"\n'
+        "DROP TABLE legacy;\n"
+        "DROP TABLE customers;\n"
+    )
+    config = Config(dialect="postgres")
+    [allow] = allows.parse_inline(PATH, text, "sql")
+    assert allow.span.line == 2
+    findings = allows.apply(
+        check_file(sql.extract(PATH, text, "postgres"), config), PATH, [allow], config, []
+    )
+    assert [(f.span.line, f.allowed) for f in findings] == [(3, True), (4, False)]
 
 
 def test_parse_reads_several_codes() -> None:

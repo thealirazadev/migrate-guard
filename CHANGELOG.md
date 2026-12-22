@@ -100,3 +100,7 @@
 - A SQL statement on which sqlglot's parser fails with an internal error (a `TypeError`
   rather than a parse error) is reported as MG000 and the rest of the file is still checked.
   Before, it ended the whole run as an internal error (exit 2).
+- An inline allow in a file with a form feed, vertical tab or U+2028 before it (in a comment
+  or a string) could waive the next statement instead of its own: its line was counted with
+  `splitlines`, which also breaks at those characters, while statements are counted at
+  newlines. Allows are counted at newlines too now.
