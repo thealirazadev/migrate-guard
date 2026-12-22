@@ -43,6 +43,10 @@ verdict: FAIL (fail_on = error)
   yellow for `warning`, cyan for rule codes, dim for statement excerpts, green for `PASS`.
 - Color is never the only signal: severity words and the verdict text carry the meaning; piped
   output is byte-identical minus escape codes.
+- Control characters that come from the scanned files (a newline in a file name, an escape
+  sequence in a quoted identifier) are printed as escapes such as `\n` and `\x1b`, in the
+  text report and in `error:` and `warning:` lines alike. A raw newline would start a line of
+  its own, which GitHub Actions runs as a workflow command when it begins with `::`.
 
 ## Errors and exit codes
 

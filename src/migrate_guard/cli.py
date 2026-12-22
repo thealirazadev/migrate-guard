@@ -19,7 +19,7 @@ from .config import FAIL_ON_VALUES, MigrateGuardError, load_config
 from .discovery import discover, read_source
 from .engine import check_file, sort_findings
 from .extractors import django, laravel, sql
-from .reporters import FORMATS, Report
+from .reporters import FORMATS, Report, printable
 from .reporters import github as github_reporter
 from .reporters import json as json_reporter
 from .reporters import text as text_reporter
@@ -121,7 +121,7 @@ def check(
         _abort(f"internal error: {exc}")
 
     for warning in warnings:
-        click.echo(f"warning: {warning}", err=True)
+        click.echo(f"warning: {printable(warning)}", err=True)
     click.echo(output, nl=False)
     sys.exit(1 if report.failed else 0)
 
@@ -166,7 +166,8 @@ def _use_color(no_color: bool) -> bool:
 
 
 def _abort(message: str, remedy: str | None = None) -> NoReturn:
-    click.echo(f"error: {message}", err=True)
+    # Messages name paths and quote files, which may hold a newline or an escape sequence.
+    click.echo(f"error: {printable(message)}", err=True)
     if remedy:
         click.echo(remedy, err=True)
     sys.exit(2)

@@ -11,7 +11,7 @@ from collections.abc import Sequence
 
 from ..config import Config
 from ..ir import Finding
-from . import Report, summarize, summary_lines
+from . import Report, printable, summarize, summary_lines
 
 __all__ = ["render", "summarize"]
 
@@ -43,7 +43,7 @@ def render(
                 if current_file is not None:
                     lines.append("")
                 current_file = finding.span.file
-                lines.append(current_file)
+                lines.append(printable(current_file))
             lines.extend(_finding_lines(finding, color))
         lines.append("" if findings else "no problems found")
 
@@ -67,13 +67,15 @@ def _finding_lines(finding: Finding, color: bool) -> list[str]:
         f"{_paint(f'{finding.severity:<7}', severity_color, color)}  "
     )
     indent = " " * _visible_length(finding.span.line, finding.severity)
-    lines = _wrap(finding.message, indent, indent)
+    lines = _wrap(printable(finding.message, keep_whitespace=True), indent, indent)
     lines[0] = prefix + lines[0].lstrip()
-    lines.append(f"{indent}statement: {_paint(finding.statement, DIM, color)}")
+    statement = printable(finding.statement)
+    lines.append(f"{indent}statement: {_paint(statement, DIM, color)}")
     if finding.allowed:
-        lines.append(f'{indent}allowed: "{finding.allow_reason}"')
+        lines.append(f'{indent}allowed: "{printable(finding.allow_reason or "")}"')
     else:
-        lines.extend(_wrap(f"fix: {finding.safe_alternative}", indent, indent + " " * 5))
+        fix = printable(finding.safe_alternative, keep_whitespace=True)
+        lines.extend(_wrap(f"fix: {fix}", indent, indent + " " * 5))
     return lines
 
 

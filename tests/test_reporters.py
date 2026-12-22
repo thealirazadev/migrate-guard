@@ -100,3 +100,37 @@ def test_summarize_separates_allowed_from_gating() -> None:
     )
 
     assert counts == {"total": 3, "error": 1, "warning": 1, "allowed": 1, "gating": 1}
+
+
+def test_control_characters_from_the_scanned_files_are_escaped() -> None:
+    # A file named with a newline put a line starting with `::` into the report, which GitHub
+    # Actions runs as a workflow command, and an escape sequence would act on the terminal.
+    hostile = Finding(
+        code="MG004",
+        severity="error",
+        span=SourceSpan("db/a\n::notice::injected.sql", 3),
+        table="t\x1b[2J",
+        message="DROP TABLE removes t\x1b[2J and its data permanently.",
+        safe_alternative="Stop reading and writing t\x1b[2J.",
+        statement='DROP TABLE "t\x1b[2J"',
+    )
+    report = text.render([hostile], 1, 1, POSTGRES)
+
+    assert not any(line.startswith("::") for line in report.splitlines())
+    assert "db/a\\n::notice::injected.sql" in report.splitlines()
+    assert "\x1b" not in report
+    assert 'statement: DROP TABLE "t\\x1b[2J"' in report
+
+
+def test_cli_errors_and_warnings_escape_control_characters(
+    tmp_path, monkeypatch, run_cli: Callable[..., Result]
+) -> None:
+    named = tmp_path / "a\n::notice::from-path.sql"
+    named.write_text('-- migrate-guard: allow MG004 reason="nothing here"\nSELECT 1;\n')
+    warned = run_cli("check", str(named), "--dialect", "postgres")
+    missing = run_cli("check", str(tmp_path / "nope\n::notice::x"), "--dialect", "postgres")
+
+    for result in (warned, missing):
+        assert not any(line.startswith("::") for line in result.stderr.splitlines())
+    assert "a\\n::notice::from-path.sql:1 matches no finding" in warned.stderr
+    assert missing.exit_code == 2

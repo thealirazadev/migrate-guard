@@ -104,3 +104,7 @@
   or a string) could waive the next statement instead of its own: its line was counted with
   `splitlines`, which also breaks at those characters, while statements are counted at
   newlines. Allows are counted at newlines too now.
+- The text report and the `error:` and `warning:` lines print control characters from the
+  scanned files as escapes (`\n`, `\x1b`). A migration file named with a newline followed by
+  `::notice::...` put a workflow command into the CI log under the default text format, and an
+  escape sequence in a quoted identifier acted on the terminal.
