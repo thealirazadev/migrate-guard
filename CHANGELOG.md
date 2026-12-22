@@ -95,3 +95,5 @@
   against the database. Before, a field removal written that way passed silently.
 - A Postgres `DO` block is reported as MG000: its statements are procedural code that is not
   analyzed, and before, a drop or blocking index inside one passed without a word.
+- Postgres `ALTER INDEX ... RENAME TO` no longer fails the gate under MG005: it was read as a
+  table rename, and the index name as a table name.

@@ -503,6 +503,11 @@ def _rename_tables(tail: str, span: SourceSpan, raw: str) -> list[Operation]:
 
 
 def _alter(expression: exp.Alter, span: SourceSpan, raw: str) -> list[Operation]:
+    if str(expression.args.get("kind") or "").upper() == "INDEX":
+        # ALTER INDEX renames an index or changes its storage. Queries never name an index,
+        # so a rename does not break the previous release the way a table rename does, and
+        # the index name must not be taken for a table name by the rules.
+        return [_other(span, raw, "ALTER INDEX", None)]
     table = _table_of(expression.this)
     not_valid = bool(expression.args.get("not_valid"))
     operations: list[Operation] = []
