@@ -91,3 +91,5 @@
   `ALTER TABLE a RENAME TO b` already was.
 - Laravel `$table->rename('new')` inside `Schema::table` is reported under MG005 like
   `Schema::rename`.
+- Django `SeparateDatabaseAndState` is checked through its `database_operations`, which run
+  against the database. Before, a field removal written that way passed silently.

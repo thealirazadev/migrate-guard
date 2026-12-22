@@ -84,9 +84,7 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
     diagnostics: list[Finding] = []
 
     app_label = _app_label(path)
-    for op_node in operations_list:
-        if not isinstance(op_node, ast.Call):
-            continue
+    for op_node in _database_operations(operations_list):
         first_new = len(operations)
 
         span = SourceSpan(file=path, line=op_node.lineno or 1)
@@ -214,6 +212,29 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
         diagnostics=tuple(diagnostics),
         statement_count=len(operations),
     )
+
+
+def _database_operations(nodes: list[ast.expr]) -> list[ast.Call]:
+    """The operation calls that run against the database, in order.
+
+    `SeparateDatabaseAndState` runs its `database_operations` (keyword or first
+    argument) and only records `state_operations`, so the former are checked in its
+    place and the latter are not.
+    """
+    found: list[ast.Call] = []
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        if _get_call_name(node.func) != "SeparateDatabaseAndState":
+            found.append(node)
+            continue
+        inner = next(
+            (kw.value for kw in node.keywords if kw.arg == "database_operations"),
+            node.args[0] if node.args else None,
+        )
+        if isinstance(inner, (ast.List, ast.Tuple)):
+            found.extend(_database_operations(inner.elts))
+    return found
 
 
 # Fields whose AddField creates a join table rather than a column on the model's table.
