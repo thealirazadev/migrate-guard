@@ -170,7 +170,7 @@ the new-table exemption below applies to every rule.
 | MG001 | error | both | ALTER that rewrites or scan-locks the table |
 | MG002 | error | postgres | CREATE INDEX without CONCURRENTLY |
 | MG003 | error | both | ADD COLUMN NOT NULL without default or backfill |
-| MG004 | error | both | DROP COLUMN or DROP TABLE (inline allow required) |
+| MG004 | error | both | DROP COLUMN, DROP TABLE, DROP SCHEMA/DATABASE or TRUNCATE (inline allow required) |
 | MG005 | error | both | renaming a column or table |
 | MG006 | error | postgres | foreign key added with immediate validation |
 | MG007 | error | postgres | UNIQUE or PRIMARY KEY constraint without a concurrent index first |
@@ -205,7 +205,8 @@ Per-rule detection and suppression detail:
   a default present there is no MG003: the Postgres pre-11 case escalates to MG001(b); the 11+
   and MySQL 8.0 cases are safe and produce nothing. Safe alternative in the message: add
   nullable, backfill in batches, then the MG001(c)-safe NOT NULL sequence.
-- **MG004** (destructive drop). `drop_column` and `drop_table`. Always a finding; the only
+- **MG004** (destructive drop). `drop_column`, `drop_table`, and `other_ddl` for TRUNCATE
+  (one operation per emptied table), DROP SCHEMA and DROP DATABASE. Always a finding; the only
   waivers are an inline allow at the drop site or a per-file config allow - config `ignore`
   refuses `MG004` at load time. Destruction must carry a written justification next to the
   destruction.

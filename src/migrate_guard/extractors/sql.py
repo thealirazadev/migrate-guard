@@ -211,7 +211,14 @@ def _operations(expression: exp.Expression, span: SourceSpan, raw: str) -> list[
     elif isinstance(expression, (exp.Insert, exp.Update, exp.Delete)):
         operations = _dml(expression, span, raw)
     elif isinstance(expression, exp.TruncateTable):
-        operations = [_other(span, raw, "TRUNCATE", _table(expression))]
+        # One operation per emptied table, so each gets its own MG004 and the new-table
+        # exemption applies table by table.
+        return [
+            dataclasses.replace(
+                _other(span, raw, "TRUNCATE", table.name or None), schema=_schema(table)
+            )
+            for table in expression.find_all(exp.Table)
+        ] or [_other(span, raw, "TRUNCATE", None)]
     else:
         return []
     # The table each operation names is the one `_table`/`_table_of` read the name from.

@@ -144,7 +144,7 @@ MG000  warning  postgres,mysql  statement or file that could not be analyzed
 MG001  error    postgres,mysql  ALTER that rewrites or scan-locks the table
 MG002  error    postgres        CREATE INDEX without CONCURRENTLY
 MG003  error    postgres,mysql  NOT NULL column added without default or backfill
-MG004  error    postgres,mysql  DROP COLUMN / DROP TABLE (inline allow required)
+MG004  error    postgres,mysql  DROP COLUMN / DROP TABLE / TRUNCATE (inline allow required)
 MG005  error    postgres,mysql  column or table rename breaks the deploy window
 MG006  error    postgres        foreign key added with immediate validation
 MG007  error    postgres        UNIQUE or PRIMARY KEY constraint without a concurrent index first

@@ -118,3 +118,22 @@ def test_single_table_drop_is_unchanged() -> None:
     assert [(op.kind, op.table) for op in result.operations] == [
         (OpKind.drop_table, "audit_legacy")
     ]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mysql"])
+def test_every_truncated_table_gets_mg004(dialect: str) -> None:
+    found = findings("TRUNCATE TABLE sessions, carts;\n", dialect)
+
+    assert [(f.code, f.table) for f in found] == [("MG004", "sessions"), ("MG004", "carts")]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "mysql"])
+@pytest.mark.parametrize("statement", ["DROP SCHEMA app CASCADE;", "DROP DATABASE app;"])
+def test_dropping_a_schema_or_database_is_mg004(dialect: str, statement: str) -> None:
+    assert [f.code for f in findings(statement + "\n", dialect)] == ["MG004"]
+
+
+def test_truncating_a_table_created_in_the_same_file_is_exempt() -> None:
+    text = "CREATE TABLE staging_rows (id int);\nTRUNCATE staging_rows;\n"
+
+    assert findings(text) == []

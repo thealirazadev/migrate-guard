@@ -75,3 +75,6 @@
   longer silences findings on `public.orders` (or on an unqualified `orders`, which is
   `public.orders` on Postgres). On MySQL an unqualified name and a `db.table` name are not
   assumed to be the same table, so such a pair is now reported instead of exempted.
+- `TRUNCATE`, `DROP SCHEMA` and `DROP DATABASE` are reported under MG004. Before, they passed
+  silently, though each destroys data as permanently as `DROP TABLE`. Every table a `TRUNCATE`
+  names gets its own finding, and one created earlier in the same file is exempt.
