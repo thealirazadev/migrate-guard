@@ -89,3 +89,5 @@
   kept it as raw text and the whole statement passed silently.
 - MySQL `RENAME TABLE a TO b` is reported under MG005 for every table it renames, as
   `ALTER TABLE a RENAME TO b` already was.
+- Laravel `$table->rename('new')` inside `Schema::table` is reported under MG005 like
+  `Schema::rename`.

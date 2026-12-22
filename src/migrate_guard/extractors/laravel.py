@@ -45,6 +45,8 @@ DROP_HELPER = re.compile(
     re.IGNORECASE,
 )
 RENAME_COLUMN = re.compile(r"->\s*renameColumn\s*\(", re.IGNORECASE)
+# `$table->rename('new')` inside Schema::table renames the table itself.
+RENAME_TABLE = re.compile(r"->\s*rename\s*\(", re.IGNORECASE)
 CREATE_INDEX = re.compile(r"->\s*(index|unique)\s*\(", re.IGNORECASE)
 # `$table->primary(...)`, or `->primary()` chained on a new column: ADD PRIMARY KEY.
 ADD_PRIMARY = re.compile(r"->\s*primary\s*\(", re.IGNORECASE)
@@ -429,6 +431,10 @@ def _closure_operations(
     for match in RENAME_COLUMN.finditer(closure):
         column, new_name = _names(source.arguments(start + match.end(), limit=2), 2)
         operation(start + match.start(), OpKind.rename_column, column, new_name=new_name)
+
+    for match in RENAME_TABLE.finditer(closure):
+        (new_name,) = _names(source.arguments(start + match.end(), limit=1), 1)
+        operation(start + match.start(), OpKind.rename_table, None, new_name=new_name)
 
     for match in CREATE_INDEX.finditer(closure):
         operation(

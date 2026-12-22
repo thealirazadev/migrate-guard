@@ -118,7 +118,7 @@ statement or call.
 | `drop_column` | - | DROP [COLUMN], `dropColumn`, `Schema::dropColumns`, the Blueprint drop helpers (`dropTimestamps`, `dropSoftDeletes`, `dropRememberToken`, `dropMorphs`, `dropConstrainedForeignId`, and their variants), `RemoveField` |
 | `drop_table` | - | DROP TABLE, `Schema::drop[IfExists]`, `DeleteModel` |
 | `rename_column` | `new_name` | RENAME COLUMN, CHANGE with new name, `renameColumn`, `RenameField` |
-| `rename_table` | `new_name` | RENAME TO, MySQL `RENAME TABLE`, `Schema::rename`, `RenameModel`, `AlterModelTable` |
+| `rename_table` | `new_name` | RENAME TO, MySQL `RENAME TABLE`, `Schema::rename`, `$table->rename()`, `RenameModel`, `AlterModelTable` |
 | `create_index` | `unique` bool, `concurrent` bool | CREATE [UNIQUE] INDEX, `->index()`, `AddIndex`, `AddIndexConcurrently`, `AddField` of a `ForeignKey` or `SlugField` (unless `db_index=False`), a `OneToOneField`, or any field with `unique=True`, `primary_key=True` or `db_index=True` |
 | `add_foreign_key` | `not_valid` bool, `inline` bool (ADD COLUMN ... REFERENCES, and Django `AddField`, which compiles to it) | ADD CONSTRAINT FOREIGN KEY, ADD COLUMN ... REFERENCES, `->foreign()`, `constrained()`, `AddField` of a `ForeignKey` or `OneToOneField` (unless `db_constraint=False`) |
 | `add_unique_constraint` | `using_index` bool, `primary_key` bool | ADD CONSTRAINT UNIQUE [USING INDEX], ADD [CONSTRAINT] PRIMARY KEY [USING INDEX], `->primary()` in `Schema::table`, `AddConstraint` with any constraint but a `CheckConstraint` |
