@@ -38,6 +38,27 @@ def test_a_stable_time_default_is_metadata_only_from_postgres_11(default: str) -
     assert mg001_lines(default, version=16) == []
 
 
+@pytest.mark.parametrize(
+    ("default", "column_type"),
+    [
+        ("interval '30 days'", "interval"),
+        ("INTERVAL '1' HOUR", "interval"),
+        ("'active'::account_status", "account_status"),
+        ("CAST('active' AS account_status)", "account_status"),
+        ("E'line\\none'", "text"),
+        ("B'1010'", "bit(4)"),
+        ("X'1F'", "bit(8)"),
+    ],
+)
+def test_a_typed_literal_default_is_metadata_only_from_postgres_11(
+    default: str, column_type: str
+) -> None:
+    # Constants written as typed literals, or cast to a user-defined type such as an enum,
+    # were reported as volatile defaults that rewrite the table.
+    assert mg001_lines(default, version=16, column_type=column_type) == []
+    assert mg001_lines(default, version=10, column_type=column_type) == [1]
+
+
 @pytest.mark.parametrize("default", ["now()", "CURRENT_TIMESTAMP"])
 def test_any_default_still_rewrites_before_postgres_11(default: str) -> None:
     assert mg001_lines(default, version=10) == [1]
@@ -53,6 +74,8 @@ def test_any_default_still_rewrites_before_postgres_11(default: str) -> None:
         ("now() + interval '1 day'", "timestamptz"),
         ("(clock_timestamp() AT TIME ZONE 'utc')", "timestamp"),
         ("(SELECT now())", "timestamptz"),
+        ("next_status()::account_status", "account_status"),
+        ("interval_for(plan)", "interval"),
     ],
 )
 def test_volatile_or_unrecognized_defaults_still_report(default: str, column_type: str) -> None:

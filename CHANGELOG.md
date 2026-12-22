@@ -108,3 +108,7 @@
   scanned files as escapes (`\n`, `\x1b`). A migration file named with a newline followed by
   `::notice::...` put a workflow command into the CI log under the default text format, and an
   escape sequence in a quoted identifier acted on the terminal.
+- `ADD COLUMN ... DEFAULT` with a typed literal (`interval '30 days'`, `E'...'`, `B'1010'`) or
+  a constant cast to a user-defined type (`'active'::account_status`, the usual enum default)
+  is no longer reported under MG001 as a volatile default on Postgres 11+. Operators and
+  function calls in a default are still treated as volatile.

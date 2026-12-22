@@ -81,7 +81,9 @@ reviewer has to look at and dismiss.
   and Django `AlterField` is treated the same way. `migrate-guard explain MG001` states this
   limitation, including the widenings Postgres does in place.
 - An `ADD COLUMN ... DEFAULT` counts as non-volatile only when its whole expression tree is
-  literals, booleans, nulls, negation, parentheses, casts, arrays and tuples, or one of the
+  literals (typed ones such as `interval '30 days'` and `E'...'` included), booleans, nulls,
+  negation, parentheses, casts (to a user-defined type such as an enum too), arrays and
+  tuples, or one of the
   stable current-time functions: `now()`, `CURRENT_TIMESTAMP`, `CURRENT_DATE`, `CURRENT_TIME`,
   `LOCALTIMESTAMP`, `LOCALTIME`, `transaction_timestamp()`, `statement_timestamp()`, optionally
   under `AT TIME ZONE`. Postgres evaluates those once per statement, so on 11+ `DEFAULT now()`

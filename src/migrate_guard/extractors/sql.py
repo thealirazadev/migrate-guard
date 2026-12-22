@@ -102,6 +102,13 @@ CONSTANT_NODES = (
     exp.DataTypeParam,
     exp.Array,
     exp.Tuple,
+    # Typed and prefixed literals: `interval '30 days'`, `E'...'`, `X'...'`, `B'...'`, `N'...'`.
+    exp.Interval,
+    exp.ByteString,
+    exp.HexString,
+    exp.BitString,
+    exp.National,
+    exp.RawString,
 )
 # now(), CURRENT_TIMESTAMP and the other SQL-standard current-time functions are
 # STABLE in Postgres: one value for the whole statement, which ADD COLUMN stores
@@ -857,6 +864,12 @@ def _volatile(default: exp.Expression | None) -> bool:
 
 def _non_volatile_node(node: exp.Expression) -> bool:
     if isinstance(node, CONSTANT_NODES + STABLE_TIME_NODES):
+        return True
+    # The unit of an interval literal (`'30 days'` is the literal, DAY a Var), and the name of
+    # a user-defined type in a cast such as `'active'::status`: neither is evaluated.
+    if isinstance(node, exp.Var) and isinstance(node.parent, exp.Interval):
+        return True
+    if isinstance(node, exp.Identifier) and isinstance(node.parent, exp.DataType):
         return True
     return isinstance(node, exp.Anonymous) and node.name.casefold() in STABLE_TIME_FUNCTIONS
 
