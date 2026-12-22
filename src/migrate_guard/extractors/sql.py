@@ -169,6 +169,16 @@ def extract(path: str, text: str, dialect: str, first_line: int = 1) -> Extracti
                 )
             )
             continue
+        if isinstance(expression, exp.Command) and str(expression.this or "").upper() == "DO":
+            diagnostics.append(
+                mg000.diagnostic(
+                    span,
+                    raw,
+                    "This DO block runs procedural code that migrate-guard does not analyze, "
+                    "so the statements inside it were not checked.",
+                )
+            )
+            continue
         if (not mapped and _is_unmapped_alter_table(expression)) or _has_raw_action_list(
             expression
         ):

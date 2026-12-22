@@ -377,3 +377,18 @@ def test_first_line_offsets_statement_and_diagnostic_lines() -> None:
 
     assert [op.span.line for op in result.operations] == [22]
     assert [finding.span.line for finding in result.diagnostics] == [23]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "DO $$ BEGIN ALTER TABLE users DROP COLUMN legacy; END $$",
+        "DO LANGUAGE plpgsql $body$ BEGIN CREATE INDEX i ON users (email); END $body$",
+    ],
+)
+def test_a_do_block_is_reported_as_not_analyzed(block: str) -> None:
+    result = sql.extract("db/x.sql", f"SELECT 1;\n{block};\n", "postgres")
+
+    assert result.operations == ()
+    assert [(d.code, d.span.line) for d in result.diagnostics] == [("MG000", 2)]
+    assert "DO block" in result.diagnostics[0].message

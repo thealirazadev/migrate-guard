@@ -93,3 +93,5 @@
   `Schema::rename`.
 - Django `SeparateDatabaseAndState` is checked through its `database_operations`, which run
   against the database. Before, a field removal written that way passed silently.
+- A Postgres `DO` block is reported as MG000: its statements are procedural code that is not
+  analyzed, and before, a drop or blocking index inside one passed without a word.
