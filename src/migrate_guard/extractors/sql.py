@@ -30,6 +30,16 @@ from ..rules import mg000
 from . import ExtractionResult
 
 IDENTIFIER = r'[\w."`]{1,128}'
+# `DROP [COLUMN] [IF EXISTS] name [CASCADE | RESTRICT]`, the COLUMN keyword being optional in
+# both dialects. sqlglot keeps the form without it as a raw command tail.
+BARE_DROP_COLUMN = re.compile(
+    rf"^(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(?P<column>{IDENTIFIER})(?:\s+(?:CASCADE|RESTRICT))?$",
+    re.IGNORECASE,
+)
+# What else can follow DROP in an ALTER TABLE: none of these removes a column.
+NON_COLUMN_DROP = re.compile(
+    r"^(?:CONSTRAINT|INDEX|KEY|PRIMARY|FOREIGN|CHECK|PARTITION|DEFAULT)\b", re.IGNORECASE
+)
 VALIDATE_CONSTRAINT = re.compile(
     rf"^TABLE\s+(?:ONLY\s+)?(?P<table>{IDENTIFIER})"
     rf"\s+VALIDATE\s+CONSTRAINT\s+(?P<name>{IDENTIFIER})\s*$",
@@ -155,7 +165,9 @@ def extract(path: str, text: str, dialect: str, first_line: int = 1) -> Extracti
                 )
             )
             continue
-        if not mapped and _is_unmapped_alter_table(expression):
+        if (not mapped and _is_unmapped_alter_table(expression)) or _has_raw_action_list(
+            expression
+        ):
             split = _alter_actions(statement, dialect, span, raw)
             if split is not None:
                 mapped, unmapped = split
@@ -316,6 +328,22 @@ def _is_unmapped_alter_table(expression: exp.Expression) -> bool:
     if str(expression.this or "").upper() != "ALTER":
         return False
     return ALTER_TABLE_TAIL.match(_command_tail(expression)) is not None
+
+
+def _has_raw_action_list(expression: exp.Expression) -> bool:
+    """True for an ALTER TABLE whose later actions sqlglot kept in one raw command tail.
+
+    `ALTER TABLE t DROP a, ADD b int` parses as a single DROP command carrying
+    `a, ADD b int`, so the actions after the first would go unchecked.
+    """
+    if not isinstance(expression, exp.Alter):
+        return False
+    for action in expression.args.get("actions") or []:
+        if isinstance(action, exp.Command):
+            tail = _command_tail(action)
+            if "," in tail and not _bare_drop_columns(tail):
+                return True
+    return False
 
 
 def _alter_actions(
@@ -489,7 +517,41 @@ def _action(
                 )
             ]
         return [_other(span, raw, f"ALTER TABLE DROP {kind}".strip(), table)]
+    if isinstance(action, exp.Command) and str(action.this or "").upper() == "DROP":
+        columns = _bare_drop_columns(_command_tail(action))
+        if columns:
+            return [
+                Operation(
+                    kind=OpKind.drop_column,
+                    span=span,
+                    raw=raw,
+                    table=table,
+                    column=_identifier(column),
+                )
+                for column in columns
+            ]
     return [_other(span, raw, "ALTER TABLE", table)]
+
+
+def _bare_drop_columns(tail: str) -> list[str]:
+    """Columns dropped by `DROP a` or `DROP a, DROP b` written without COLUMN, else [].
+
+    Each later action has to be another DROP of a column: anything else in the list is
+    left to the caller, which reports the statement as one it could not map.
+    """
+    columns: list[str] = []
+    for index, part in enumerate(part.strip() for part in tail.split(",")):
+        if index:
+            head, _, part = part.partition(" ")
+            if head.upper() != "DROP":
+                return []
+        if NON_COLUMN_DROP.match(part):
+            return []
+        match = BARE_DROP_COLUMN.match(part.strip())
+        if match is None:
+            return []
+        columns.append(match["column"])
+    return columns
 
 
 def _add_column(

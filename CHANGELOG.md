@@ -84,3 +84,6 @@
 - Django `AddField` of a `unique=True`, `primary_key=True`, `db_index=True` or `SlugField`
   column reports the blocking index Django builds with it (MG002), and `AlterModelTable`, which
   renames the table, is reported under MG005.
+- `ALTER TABLE t DROP name`, a column drop written without the `COLUMN` keyword, is reported
+  under MG004, and actions listed after it in the same statement are checked. Before, sqlglot
+  kept it as raw text and the whole statement passed silently.
