@@ -78,3 +78,6 @@
 - `TRUNCATE`, `DROP SCHEMA` and `DROP DATABASE` are reported under MG004. Before, they passed
   silently, though each destroys data as permanently as `DROP TABLE`. Every table a `TRUNCATE`
   names gets its own finding, and one created earlier in the same file is exempt.
+- Laravel's column drop helpers (`dropTimestamps`, `dropSoftDeletes`, `dropRememberToken`,
+  `dropMorphs`, `dropConstrainedForeignId`, and their `Tz`/`For` variants) and
+  `DB::table(...)->truncate()` are reported under MG004 like the SQL they run.

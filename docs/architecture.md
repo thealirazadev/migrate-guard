@@ -115,7 +115,7 @@ statement or call.
 | `add_check_not_valid` | `constraint`; `column` guessed from `IS NOT NULL` body, else None | ADD [CONSTRAINT] CHECK ... NOT VALID |
 | `add_check_constraint` | `constraint`; `column` as above | ADD [CONSTRAINT] CHECK without NOT VALID, `AddConstraint(CheckConstraint)` |
 | `validate_constraint` | `constraint` | VALIDATE CONSTRAINT |
-| `drop_column` | - | DROP COLUMN, `dropColumn`, `Schema::dropColumns`, `RemoveField` |
+| `drop_column` | - | DROP COLUMN, `dropColumn`, `Schema::dropColumns`, the Blueprint drop helpers (`dropTimestamps`, `dropSoftDeletes`, `dropRememberToken`, `dropMorphs`, `dropConstrainedForeignId`, and their variants), `RemoveField` |
 | `drop_table` | - | DROP TABLE, `Schema::drop[IfExists]`, `DeleteModel` |
 | `rename_column` | `new_name` | RENAME COLUMN, CHANGE with new name, `renameColumn`, `RenameField` |
 | `rename_table` | `new_name` | RENAME TO, `Schema::rename`, `RenameModel` |
@@ -125,7 +125,7 @@ statement or call.
 | `drop_type` | - | DROP TYPE (Postgres) |
 | `redefine_enum` | - | MODIFY/CHANGE to ENUM(...) (MySQL), `->enum()->change()` |
 | `dml` | `verb` (`insert`/`update`/`delete`) | raw DML statements |
-| `other_ddl` | `statement_type` | recognized DDL not covered above |
+| `other_ddl` | `statement_type` | recognized DDL not covered above; also `TRUNCATE` for Laravel `DB::table(...)->truncate()` |
 
 ### Allow
 `Allow(codes: tuple[str, ...], reason: str, span: SourceSpan, source: str)` - the rule codes it

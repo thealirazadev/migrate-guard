@@ -34,8 +34,16 @@ SCHEMA_CREATE = re.compile(_SCHEMA + r"create\s*\(", re.IGNORECASE)
 SCHEMA_RENAME = re.compile(_SCHEMA + r"rename\s*\(", re.IGNORECASE)
 SCHEMA_DROP_COLUMNS = re.compile(_SCHEMA + r"dropColumns\s*\(", re.IGNORECASE)
 DB_STATEMENT = re.compile(r"DB::(statement|unprepared)\s*\(", re.IGNORECASE)
+DB_TABLE = re.compile(r"DB::(?:connection\s*\([^()\n]{0,200}\)\s*->\s*)?table\s*\(", re.IGNORECASE)
+TRUNCATE_CALL = re.compile(r"\s*->\s*truncate\s*\(", re.IGNORECASE)
 # Column-level operations inside Schema::table closures
 DROP_COLUMN = re.compile(r"->\s*dropColumn\s*\(", re.IGNORECASE)
+# Blueprint helpers that drop columns they name themselves.
+DROP_HELPER = re.compile(
+    r"->\s*(dropTimestamps(?:Tz)?|dropSoftDeletes(?:Tz)?|dropRememberToken|dropMorphs"
+    r"|dropConstrainedForeignId(?:For)?)\s*\(",
+    re.IGNORECASE,
+)
 RENAME_COLUMN = re.compile(r"->\s*renameColumn\s*\(", re.IGNORECASE)
 CREATE_INDEX = re.compile(r"->\s*(index|unique)\s*\(", re.IGNORECASE)
 # `$table->primary(...)`, or `->primary()` chained on a new column: ADD PRIMARY KEY.
@@ -311,6 +319,17 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
                 )
             )
 
+    for match in DB_TABLE.finditer(masked):
+        # DB::table('sessions')->truncate() empties the table like TRUNCATE in SQL.
+        call_end = _find_matching_paren(masked, match.end() - 1, len(masked))
+        if call_end == -1 or TRUNCATE_CALL.match(masked, call_end + 1) is None:
+            continue
+        statements += 1
+        (table,) = _names(source.arguments(match.end(), limit=1), 1)
+        found.append(
+            table_operation(match.start(), OpKind.other_ddl, table, statement_type="TRUNCATE")
+        )
+
     for match in DB_STATEMENT.finditer(masked):
         literal = source.arguments(match.end(), limit=1)[0]
         if literal is None or literal.value is None:
@@ -337,6 +356,24 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
         diagnostics=tuple(diagnostics),
         statement_count=statements,
     )
+
+
+def _helper_dropped_columns(source: _Source, offset: int, helper: str) -> list[str | None]:
+    """The columns a drop helper removes; None stands for one whose name is not literal."""
+    helper = helper.lower()
+    if helper.startswith("droptimestamps"):
+        return ["created_at", "updated_at"]
+    if helper == "dropremembertoken":
+        return ["remember_token"]
+    (name,) = _names(source.arguments(offset, limit=1), 1)
+    if helper.startswith("dropsoftdeletes"):
+        empty = source.char(source.skip_space(offset)) == ")"
+        return ["deleted_at" if empty else name]
+    if helper == "dropmorphs":
+        return [f"{name}_type", f"{name}_id"] if name else [None]
+    if helper == "dropconstrainedforeignid":
+        return [name]
+    return [None]
 
 
 def _schema_of(table: str | None) -> str | None:
@@ -383,6 +420,10 @@ def _closure_operations(
     for match in DROP_COLUMN.finditer(closure):
         columns: list[str | None] = list(source.string_list(start + match.end()) or [None])
         for column in columns:
+            operation(start + match.start(), OpKind.drop_column, column)
+
+    for match in DROP_HELPER.finditer(closure):
+        for column in _helper_dropped_columns(source, start + match.end(), match.group(1)):
             operation(start + match.start(), OpKind.drop_column, column)
 
     for match in RENAME_COLUMN.finditer(closure):
