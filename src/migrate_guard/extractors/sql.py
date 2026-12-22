@@ -22,7 +22,7 @@ import re
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import SqlglotError
+from sqlglot.errors import ParseError, SqlglotError
 from sqlglot.tokens import Token, TokenType
 
 from ..ir import Finding, Operation, OpKind, SourceSpan, excerpt
@@ -149,9 +149,7 @@ def extract(path: str, text: str, dialect: str, first_line: int = 1) -> Extracti
         span = SourceSpan(file=path, line=line)
         raw = excerpt(statement)
         try:
-            expression = sqlglot.parse_one(
-                statement, read=dialect, error_level=sqlglot.ErrorLevel.RAISE
-            )
+            expression = _parse_one(statement, dialect)
             mapped = _operations(expression, span, raw)
         except (SqlglotError, RecursionError):
             multi_drop = _multi_drop(statement, span, raw)
@@ -206,6 +204,22 @@ def extract(path: str, text: str, dialect: str, first_line: int = 1) -> Extracti
         diagnostics=tuple(diagnostics),
         statement_count=len(statements),
     )
+
+
+def _parse_one(text: str, dialect: str | None = None) -> exp.Expression:
+    """`sqlglot.parse_one` in raise mode, with every parser failure raised as a ParseError.
+
+    On some malformed input sqlglot's parser fails with its own TypeError or AttributeError
+    rather than a ParseError. That is still a statement it could not parse, so it has to
+    become an MG000 finding like any other, not an internal error that aborts the whole run
+    and leaves the rest of the file unchecked.
+    """
+    try:
+        return sqlglot.parse_one(text, read=dialect, error_level=sqlglot.ErrorLevel.RAISE)
+    except (SqlglotError, RecursionError):
+        raise
+    except Exception as exc:  # noqa: BLE001 - any parser crash means "could not parse"
+        raise ParseError(f"sqlglot failed with {type(exc).__name__}") from exc
 
 
 def _split(text: str, dialect: str, first_line: int = 1) -> list[tuple[str, int]]:
@@ -385,9 +399,7 @@ def _alter_actions(
         if dialect == "mysql" and MYSQL_ALTER_OPTION.match(action):
             continue
         try:
-            expression = sqlglot.parse_one(
-                prefix + action, read=dialect, error_level=sqlglot.ErrorLevel.RAISE
-            )
+            expression = _parse_one(prefix + action, dialect)
             mapped = _operations(expression, span, raw)
         except (SqlglotError, RecursionError):
             mapped = []
@@ -796,7 +808,7 @@ def _check_operation(
 
 def _parse_condition(text: str) -> exp.Expression | None:
     try:
-        return sqlglot.parse_one(text, error_level=sqlglot.ErrorLevel.RAISE)
+        return _parse_one(text)
     except (SqlglotError, RecursionError):
         return None
 

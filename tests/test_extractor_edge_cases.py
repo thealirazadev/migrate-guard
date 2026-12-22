@@ -1,4 +1,4 @@
-"""Extractor edge cases: the atomic rule, unextractable calls, and regex bounds."""
+"""Extractor edge cases: the atomic rule, unextractable calls, regex bounds, parser crashes."""
 
 from __future__ import annotations
 
@@ -8,7 +8,10 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from migrate_guard.cli import cli
+from migrate_guard.config import Config
+from migrate_guard.engine import check_file
 from migrate_guard.extractors import laravel
+from migrate_guard.extractors import sql as sql_extractor
 
 CONCURRENT = """from django.contrib.postgres.operations import AddIndexConcurrently
 from django.db import migrations, models
@@ -86,3 +89,13 @@ def test_a_one_megabyte_single_line_file_finishes_quickly() -> None:
 
     assert full < max(baseline, 0.005) * 8 * 3, (baseline, full)
     assert full < 3.0, (baseline, full)
+
+
+def test_a_statement_that_crashes_the_sql_parser_is_mg000_and_the_rest_is_checked() -> None:
+    # sqlglot's MySQL parser raises a TypeError on this input instead of a ParseError; it used
+    # to escape as an internal error that ended the run (exit 2) with nothing checked.
+    text = "CREATE PRIMARY KEY CREATE ON USING INDEX DEFAULT TO;\nDROP TABLE users;\n"
+    result = sql_extractor.extract("db/x.sql", text, "mysql")
+
+    assert [(f.code, f.span.line) for f in result.diagnostics] == [("MG000", 1)]
+    assert [f.code for f in check_file(result, Config(dialect="mysql"))] == ["MG000", "MG004"]

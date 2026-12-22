@@ -97,3 +97,6 @@
   analyzed, and before, a drop or blocking index inside one passed without a word.
 - Postgres `ALTER INDEX ... RENAME TO` no longer fails the gate under MG005: it was read as a
   table rename, and the index name as a table name.
+- A SQL statement on which sqlglot's parser fails with an internal error (a `TypeError`
+  rather than a parse error) is reported as MG000 and the rest of the file is still checked.
+  Before, it ended the whole run as an internal error (exit 2).
