@@ -87,3 +87,5 @@
 - `ALTER TABLE t DROP name`, a column drop written without the `COLUMN` keyword, is reported
   under MG004, and actions listed after it in the same statement are checked. Before, sqlglot
   kept it as raw text and the whole statement passed silently.
+- MySQL `RENAME TABLE a TO b` is reported under MG005 for every table it renames, as
+  `ALTER TABLE a RENAME TO b` already was.

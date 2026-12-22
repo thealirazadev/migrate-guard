@@ -40,6 +40,10 @@ BARE_DROP_COLUMN = re.compile(
 NON_COLUMN_DROP = re.compile(
     r"^(?:CONSTRAINT|INDEX|KEY|PRIMARY|FOREIGN|CHECK|PARTITION|DEFAULT)\b", re.IGNORECASE
 )
+# MySQL `RENAME TABLE a TO b[, c TO d]`, which sqlglot keeps as a raw command.
+RENAME_TABLE_PAIR = re.compile(
+    rf"^(?P<old>{IDENTIFIER})\s+TO\s+(?P<new>{IDENTIFIER})$", re.IGNORECASE
+)
 VALIDATE_CONSTRAINT = re.compile(
     rf"^TABLE\s+(?:ONLY\s+)?(?P<table>{IDENTIFIER})"
     rf"\s+VALIDATE\s+CONSTRAINT\s+(?P<name>{IDENTIFIER})\s*$",
@@ -411,10 +415,16 @@ def _command_tail(expression: exp.Command) -> str:
 
 
 def _command(expression: exp.Command, span: SourceSpan, raw: str) -> list[Operation]:
-    """Recover the ALTER forms sqlglot does not model from the command tail."""
-    if str(expression.this or "").upper() != "ALTER":
-        return []
+    """Recover the ALTER and RENAME TABLE forms sqlglot does not model from the command tail."""
+    command = str(expression.this or "").upper()
     tail = _command_tail(expression)
+    if command == "RENAME":
+        # The tail arrives as a string literal here, not as raw SQL text.
+        node = expression.args.get("expression")
+        text = node.name if isinstance(node, exp.Literal) else tail
+        return _rename_tables(" ".join(text.split()), span, raw)
+    if command != "ALTER":
+        return []
 
     match = VALIDATE_CONSTRAINT.match(tail)
     if match:
@@ -457,6 +467,29 @@ def _command(expression: exp.Command, span: SourceSpan, raw: str) -> list[Operat
             )
         ]
     return []
+
+
+def _rename_tables(tail: str, span: SourceSpan, raw: str) -> list[Operation]:
+    """One rename_table per `old TO new` pair of a `RENAME TABLE` statement."""
+    keyword, _, pairs = tail.partition(" ")
+    if keyword.upper() != "TABLE":
+        return []
+    operations = []
+    for pair in pairs.split(","):
+        match = RENAME_TABLE_PAIR.match(pair.strip())
+        if match is None:
+            return []
+        operations.append(
+            Operation(
+                kind=OpKind.rename_table,
+                span=span,
+                raw=raw,
+                table=_identifier(match["old"]),
+                details={"new_name": _identifier(match["new"])},
+                schema=_raw_schema(match["old"]),
+            )
+        )
+    return operations
 
 
 def _alter(expression: exp.Alter, span: SourceSpan, raw: str) -> list[Operation]:
