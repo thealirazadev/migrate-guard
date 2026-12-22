@@ -104,6 +104,16 @@ def extract(path: str, text: str, dialect: str) -> ExtractionResult:
             operations.append(Operation(kind=OpKind.drop_table, span=span, raw=raw))
         elif op_class == "RenameModel":
             operations.append(Operation(kind=OpKind.rename_table, span=span, raw=raw))
+        elif op_class == "AlterModelTable":
+            # Renames the model's database table to `table`.
+            operations.append(
+                Operation(
+                    kind=OpKind.rename_table,
+                    span=span,
+                    raw=raw,
+                    details={"new_name": _arg(op_node, "table", 1)},
+                )
+            )
         elif op_class == "AddField":
             details = _extract_add_field(op_node)
             if details is None:
@@ -214,12 +224,15 @@ COMPUTED_FIELDS = frozenset({"GeneratedField"})
 # `ADD COLUMN ... REFERENCES ...`, validated against every existing row, then builds a
 # plain (blocking) index on the column, or an inline UNIQUE for a one-to-one.
 RELATION_FIELDS = frozenset({"ForeignKey", "OneToOneField"})
+# Fields Django indexes unless told `db_index=False`.
+INDEXED_FIELDS = RELATION_FIELDS | {"SlugField"}
 
 # Where each operation keeps its model and field name: (keyword, position).
 _MODEL_ARG: dict[str, tuple[str, int]] = {
     "CreateModel": ("name", 0),
     "DeleteModel": ("name", 0),
     "RenameModel": ("old_name", 0),
+    "AlterModelTable": ("name", 0),
     "AlterUniqueTogether": ("name", 0),
 }
 _FIELD_ARG: dict[str, tuple[str, int]] = {
@@ -356,17 +369,21 @@ def _clears_unique_together(op_node: ast.Call) -> bool:
 
 
 def _relation_operations(op_node: ast.Call, span: SourceSpan, raw: str) -> list[Operation]:
-    """The foreign key and index Django adds with a ForeignKey or OneToOneField.
+    """The foreign key and index Django adds with the column of an AddField.
 
-    `db_constraint=False` leaves out the constraint and `db_index=False` the index of a
-    ForeignKey; a one-to-one (or `unique=True`) column always gets a unique index. Only a
-    literal False turns a part off, so a value computed at runtime errs toward a finding.
+    A ForeignKey or OneToOneField gets a foreign key and an index; `db_constraint=False`
+    leaves out the constraint and `db_index=False` the index of a ForeignKey. A SlugField
+    is indexed unless `db_index=False`, any other field with `db_index=True`, and a
+    one-to-one, `unique=True` or `primary_key=True` column always gets a unique index.
+    Only a literal False turns a part off, so a value computed at runtime errs toward a
+    finding.
     """
     field = _field_call(op_node)
-    if field is None or _get_call_name(field.func) not in RELATION_FIELDS:
+    if field is None:
         return []
+    field_class = _get_call_name(field.func)
     operations: list[Operation] = []
-    if not _keyword_is_false(field, "db_constraint"):
+    if field_class in RELATION_FIELDS and not _keyword_is_false(field, "db_constraint"):
         operations.append(
             Operation(
                 kind=OpKind.add_foreign_key,
@@ -375,8 +392,16 @@ def _relation_operations(op_node: ast.Call, span: SourceSpan, raw: str) -> list[
                 details={"not_valid": False, "inline": True},
             )
         )
-    unique = _get_call_name(field.func) == "OneToOneField" or _keyword_is_true(field, "unique")
-    if unique or not _keyword_is_false(field, "db_index"):
+    unique = (
+        field_class == "OneToOneField"
+        or _keyword_is_true(field, "unique")
+        or _keyword_is_true(field, "primary_key")
+    )
+    if field_class in INDEXED_FIELDS:
+        indexed = not _keyword_is_false(field, "db_index")
+    else:
+        indexed = _keyword_is_true(field, "db_index")
+    if unique or indexed:
         operations.append(
             Operation(
                 kind=OpKind.create_index,

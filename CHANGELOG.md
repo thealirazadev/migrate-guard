@@ -81,3 +81,6 @@
 - Laravel's column drop helpers (`dropTimestamps`, `dropSoftDeletes`, `dropRememberToken`,
   `dropMorphs`, `dropConstrainedForeignId`, and their `Tz`/`For` variants) and
   `DB::table(...)->truncate()` are reported under MG004 like the SQL they run.
+- Django `AddField` of a `unique=True`, `primary_key=True`, `db_index=True` or `SlugField`
+  column reports the blocking index Django builds with it (MG002), and `AlterModelTable`, which
+  renames the table, is reported under MG005.
